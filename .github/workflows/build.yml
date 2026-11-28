@@ -30,7 +30,7 @@ jobs:
       # 版本号：打 v 标签时取标签本身，带后缀的标签标记为测试版（PRERELEASE=true）。
       # 其余构建为开发版：上一个标签为正式版 vX.Y.Z 时取 X.Y.(Z+1)-dev.运行号；
       # 为测试版 vX.Y.Z-后缀 时取 X.Y.Z-dev.运行号（对应的正式版尚未发布）。
-      # versionCode 只由主、次、修订号计算（见 app/build.gradle.kts），同一版本的测试版与正式版相同。
+      # versionCode 由主、次、修订号与预发布阶段共同计算（见 app/build.gradle.kts），测试版之间及测试版到正式版均递增。
       - name: Version
         run: |
           PRE=false

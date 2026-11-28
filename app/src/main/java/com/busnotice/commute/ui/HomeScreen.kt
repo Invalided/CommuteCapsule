@@ -11,6 +11,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -243,13 +245,11 @@ fun HomeScreen(
                                 )
                                 // 行程进行中不能回放（会和真实胶囊打架），但入口留着、置灰说明原因
                                 val tripOn = com.busnotice.commute.CommuteService.instance != null
-                                listOf(30, 60).forEach { sp ->
-                                    DropdownMenuItem(
-                                        text = { val len = if (sp >= 60) "约 1 分钟" else "约 2 分钟"; Text(if (tripOn) "演示回放（$len）· 行程中不可用" else "演示回放（$len）") },
-                                        enabled = !tripOn,
-                                        onClick = { menuOpen = false; com.busnotice.commute.DemoPlayer.start(ctx, sp) },
-                                    )
-                                }
+                                DropdownMenuItem(
+                                    text = { Text(if (tripOn) "演示回放 · 行程中不可用" else "演示回放（约 1 分钟）") },
+                                    enabled = !tripOn,
+                                    onClick = { menuOpen = false; com.busnotice.commute.DemoPlayer.start(ctx, 60) },
+                                )
                                 DropdownMenuItem(
                                     text = { Text("设置") },
                                     onClick = { menuOpen = false; onSettings() },
@@ -360,9 +360,9 @@ fun HomeScreen(
                 if (!demoOn && trips.isEmpty()) {
                     item {
                         Column(Modifier.fillMaxWidth().padding(vertical = 48.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text(if (showSample) "还没有你自己的行程" else "还没有行程", style = MaterialTheme.typography.titleMedium, color = ink)
+                            Text("尚未创建行程", style = MaterialTheme.typography.titleMedium, color = ink)
                             Spacer(Modifier.height(4.dp))
-                            Text(if (showSample) "上面是演示行程。点「新建行程」建你自己的一条，选好上车站和时间就行" else "新建一条，选好上车站和时间就行",
+                            Text(if (showSample) "上方为演示行程。点按「新建行程」，选择上车站与出门时间即可创建。" else "点按「新建行程」，选择上车站与出门时间即可创建。",
                                 style = MaterialTheme.typography.bodyMedium, color = dimColor)
                         }
                     }
@@ -649,6 +649,7 @@ private fun TripCard(
 }
 
 /** 线路小牌：步行 — 各段线路牌 — 步行，段内多个可选线路用「/」隔开 */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun RouteRow(trip: Trip, dark: Boolean, modifier: Modifier = Modifier) {
     val ink = Fuse.ink(dark)
@@ -669,18 +670,20 @@ private fun RouteRow(trip: Trip, dark: Boolean, modifier: Modifier = Modifier) {
         contentAlignment = Alignment.Center,
     ) { Text("步", fontSize = 12.sp, color = ink) }
 
-    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+    // 宽度不足时自动换行；每段（连接线与该段的线路牌）作为整体换行，不在段内断开
+    FlowRow(modifier, verticalArrangement = Arrangement.spacedBy(6.dp), itemVerticalAlignment = Alignment.CenterVertically) {
         Walk()
         legs.take(4).forEach { leg ->
-            Dash()
-            leg.candidates.take(3).forEachIndexed { i, c: Candidate ->
-                if (i > 0) Text("/", fontSize = 12.sp, color = ink.copy(alpha = 0.35f), modifier = Modifier.padding(horizontal = 3.dp))
-                LineBadge(shortLine(c.name.ifEmpty { c.label() }), lineColor(c))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Dash()
+                leg.candidates.take(3).forEachIndexed { i, c: Candidate ->
+                    if (i > 0) Text("/", fontSize = 12.sp, color = ink.copy(alpha = 0.35f), modifier = Modifier.padding(horizontal = 3.dp))
+                    LineBadge(shortLine(c.name.ifEmpty { c.label() }), lineColor(c))
+                }
             }
         }
-        if (legs.size > 4) { Dash(); Text("…", fontSize = 13.sp, color = ink) }
-        Dash()
-        Walk()
+        if (legs.size > 4) Row(verticalAlignment = Alignment.CenterVertically) { Dash(); Text("…", fontSize = 13.sp, color = ink) }
+        Row(verticalAlignment = Alignment.CenterVertically) { Dash(); Walk() }
     }
 }
 

@@ -6,9 +6,9 @@ import org.junit.Test
 
 class MockSourceTest {
     @Test fun searchFindsBusAndMetro() {
-        val r = MockSource.search("1", "")
-        assertTrue(r.lines.any { it.name == "1" && !it.isSubway && it.dirs.size == 2 })
-        assertTrue(r.lines.any { it.isSubway })
+        val r = MockSource.search("K7", "")
+        assertTrue(r.lines.any { it.name == "K7" && !it.isSubway && it.dirs.size == 2 })
+        assertTrue(MockSource.search("星河", "").lines.any { it.isSubway })
     }
 
     @Test fun lineDetailHasReverse() {
@@ -20,7 +20,7 @@ class MockSourceTest {
 
     @Test fun metroRouteCountsHops() {
         val d = MockSource.lineDetail("mt1", "").stations
-        val q = MetroQuery("", "1号线", d[0].name, d[0].lat, d[0].lng, d[3].name, d[3].lat, d[3].lng)
+        val q = MetroQuery("", "星河线", d[0].name, d[0].lat, d[0].lng, d[3].name, d[3].lat, d[3].lng)
         assertEquals(3, MockSource.metroRoute(q)!!.hops)
     }
 

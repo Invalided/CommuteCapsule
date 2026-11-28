@@ -40,7 +40,7 @@ fun PlacesSetup(modifier: Modifier = Modifier) {
             ctx.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
         Text(
             (if (locOk) "" else "用当前位置设置需要先允许定位。") +
-                "手动设置的位置优先使用，自动学习不会覆盖它；不设置的话 App 会在约 3 天内自己学会。位置只存在本机。",
+                "手动设置的位置优先使用，自动学习不会覆盖。未设置时，App 将在约 3 天内自动学习。位置仅保存在本机。",
             fontSize = 12.sp, lineHeight = 17.sp, color = Fuse.dim(dark),
         )
     }

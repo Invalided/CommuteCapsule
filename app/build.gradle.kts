@@ -17,10 +17,17 @@ android {
         resValue("color", "launcher_fg", if (hasExtra) "#FFFFFFFF" else "#FFE8C27A")
         minSdk = 31
         targetSdk = 36
-        // 版本号：CI 由 git 标签算出 VERSION_NAME（如 0.4.0 或 0.4.1-dev.12），versionCode = 主*10000+次*100+修订
+        // 版本号：CI 由 git 标签算出 VERSION_NAME（如 0.4.0、0.5.0-beta.2 或 0.4.1-dev.12）
+        // versionCode = (主*10000+次*100+修订)*100+阶段号，保证测试版之间、测试版到正式版均递增：
+        // alpha.N = N，beta.N = 20+N，rc.N = 60+N（N 取 1–19），正式版 = 99，开发版与本地构建 = 0
         val ver = System.getenv("VERSION_NAME") ?: "0.0.0-local"
         val (vMaj, vMin, vPat) = Regex("""^(\d+)\.(\d+)\.(\d+)""").find(ver)!!.destructured
-        versionCode = vMaj.toInt() * 10000 + vMin.toInt() * 100 + vPat.toInt()
+        val pre = ver.substringAfter('-', "")
+        val stage = Regex("""^(alpha|beta|rc)\.(\d+)$""").find(pre)?.destructured?.let { (kind, n) ->
+            require(n.toInt() in 1..19) { "预发布序号须在 1–19 之间：$ver" }
+            mapOf("alpha" to 0, "beta" to 20, "rc" to 60).getValue(kind) + n.toInt()
+        } ?: if (pre.isEmpty()) 99 else 0
+        versionCode = (vMaj.toInt() * 10000 + vMin.toInt() * 100 + vPat.toInt()) * 100 + stage
         versionName = ver
         // 检查更新用的仓库（owner/name）：CI 里自动取当前仓库，本地构建为空 = 不检查
         buildConfigField("String", "UPDATE_REPO", "\"" + (System.getenv("GITHUB_REPOSITORY") ?: "") + "\"")

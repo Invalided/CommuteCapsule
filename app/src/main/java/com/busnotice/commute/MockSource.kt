@@ -39,12 +39,12 @@ object MockSource : StaticSource, RealtimeSource {
         val ns = busNS.indices.map { pt(0.0, (2 - it) * STEP_M) }
         val mt = metro.indices.map { pt((it - 2) * STEP_M * 2, 150.0) }
         listOf(
-            MockLine("m1", "1", busEW, ew, false),
-            MockLine("m1r", "1", busEW.reversed(), ew.reversed(), false),
-            MockLine("m2", "2", busNS, ns, false),
-            MockLine("m2r", "2", busNS.reversed(), ns.reversed(), false),
-            MockLine("mt1", "地铁1号线", metro, mt, true),
-            MockLine("mt1r", "地铁1号线", metro.reversed(), mt.reversed(), true),
+            MockLine("m1", "K7", busEW, ew, false),
+            MockLine("m1r", "K7", busEW.reversed(), ew.reversed(), false),
+            MockLine("m2", "K9", busNS, ns, false),
+            MockLine("m2r", "K9", busNS.reversed(), ns.reversed(), false),
+            MockLine("mt1", "星河线", metro, mt, true),
+            MockLine("mt1r", "星河线", metro.reversed(), mt.reversed(), true),
         )
     }
 
@@ -61,7 +61,7 @@ object MockSource : StaticSource, RealtimeSource {
     const val SAMPLE_TRIP_ID = "demo-sample"
 
     /**
-     * 首页演示行程：用本数据源的虚构线路拼成（1 路公交到「中心广场」，换乘地铁 1 号线到「软件园」）。
+     * 首页演示行程：用本数据源的虚构线路拼成（K7 路公交到「中心广场」，换乘星河线到「软件园」）。
      * 只在首页展示，不写入行程存储，因此不会排闹钟、注册围栏或触发后台采样。
      */
     val sampleTrip: Trip by lazy {
@@ -76,7 +76,7 @@ object MockSource : StaticSource, RealtimeSource {
                     alightName = bus.names[ba], alightLat = bus.coords[ba].first, alightLng = bus.coords[ba].second,
                 )), rideMin = 5),
                 Leg(listOf(Candidate(
-                    Candidate.Type.METRO, "1号线", mt.names[m], mt.coords[m].first, mt.coords[m].second,
+                    Candidate.Type.METRO, "星河线", mt.names[m], mt.coords[m].first, mt.coords[m].second,
                     metroDir = mt.names.last(), alightName = mt.names[ma],
                     alightLat = mt.coords[ma].first, alightLng = mt.coords[ma].second,
                 )), rideMin = 6, transferWalkMin = 3),
@@ -132,7 +132,7 @@ object MockSource : StaticSource, RealtimeSource {
         else metro.indices.minByOrNull { Geo.distanceM(lat, lng, line("mt1").coords[it].first, line("mt1").coords[it].second) }?.let { metro[it] }
             ?: return emptyList()
         return lines.filter { it.subway }.map { l ->
-            SubwayDir("地铁1号线", "1号线", l.names.last(), 6 * 60, 23 * 60, l.id, l.names.indexOf(name) + 1)
+            SubwayDir("星河线", "星河线", l.names.last(), 6 * 60, 23 * 60, l.id, l.names.indexOf(name) + 1)
         }
     }
 

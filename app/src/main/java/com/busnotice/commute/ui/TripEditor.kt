@@ -164,7 +164,7 @@ fun TripEditor(
                             if (!locating) originLocate.start()
                         }) { Text("把我现在的位置设为出发地") }
                     } else {
-                        Text("下班时间不固定的话，选「离开出发地才弹」，在公司里设一次就行。也可以在下拉快捷开关里加「通勤胶囊」，出门点一下。",
+                        Text("下班时间不固定时，可选择「离开出发地才弹」，在公司设置一次即可；也可在下拉快捷开关中添加「通勤胶囊」，出门时点按。",
                             fontSize = 12.sp, lineHeight = 17.sp, color = dim)
                     }
                 }

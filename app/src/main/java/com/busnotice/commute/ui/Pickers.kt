@@ -149,10 +149,8 @@ private fun LazyListScope.routeEntry(onClick: (() -> Unit)?) {
 }
 
 /** 搜索结果中「我的线路」的匹配项：线路名命中时进入选择上车站，站名命中时直接以该站上车 */
-private fun LazyListScope.routeHits(routes: List<RouteDef>, mode: Candidate.Type, query: String, onHit: ((RouteDef, String?) -> Unit)?) {
-    if (onHit == null) return
-    val hits = RouteSearch.search(routes, mode, query)
-    if (hits.isEmpty()) return
+private fun LazyListScope.routeHits(hits: List<RouteSearch.Hit>, onHit: ((RouteDef, String?) -> Unit)?) {
+    if (onHit == null || hits.isEmpty()) return
     sectionHeader("我的线路")
     glassGroup(hits, key = "my-routes") { h ->
         GlassRow(
@@ -164,14 +162,24 @@ private fun LazyListScope.routeHits(routes: List<RouteDef>, mode: Candidate.Type
     }
 }
 
-/** 搜索结果末尾：「找不到？直接记下」 */
-private fun LazyListScope.manualEntryRow(query: String, emphasize: Boolean, what: String, onClick: () -> Unit) = item(key = "manual-entry") {
+/** 数据源搜索结果的分组标题：「数据源 · 名称」；与「我的线路」区分来源 */
+private fun LazyListScope.sourceHeader() = header("数据源 · ${StopSearch.title()}")
+
+/**
+ * 搜索结果末尾：「找不到？直接记下」。
+ * [elsewhere] 为真表示其他来源（如「我的线路」）已有命中，此时标题只说明数据源中没有，避免与上方结果矛盾。
+ */
+private fun LazyListScope.manualEntryRow(query: String, emphasize: Boolean, what: String, elsewhere: Boolean = false, onClick: () -> Unit) = item(key = "manual-entry") {
     val dark = isSystemInDarkTheme()
     GlassCard {
-        Text(if (emphasize) "没有查到「${query.trim()}」" else "列表里没有要找的$what？",
+        Text(when {
+                emphasize && elsewhere -> "数据源中没有「${query.trim()}」"
+                emphasize -> "没有查到「${query.trim()}」"
+                else -> "未找到所需$what？"
+            },
             fontSize = 15.sp, fontWeight = FontWeight.Bold, color = Fuse.ink(dark))
         Spacer(Modifier.height(4.dp))
-        Text("可以直接记下线路名和站名。没有位置信息时按时间估算，上车点位置会从你的行程记录里逐步学习。",
+        Text("可直接记下线路名和站名。没有位置信息时按时间估算，上车点位置将根据行程记录逐步学习。",
             fontSize = 12.sp, lineHeight = 17.sp, color = Fuse.dim(dark))
         Spacer(Modifier.height(10.dp))
         PillButton(secondary = !emphasize, onClick = onClick) { Text("直接记下「${query.trim()}」") }
@@ -183,7 +191,7 @@ private fun LazyListScope.manualEntryRow(query: String, emphasize: Boolean, what
 private fun ManualNote() {
     val dark = isSystemInDarkTheme()
     Text("直接记下的线路没有位置信息：不会按上车站自动开始，也不按距离判断到站，按时间和刷卡估算，界面上标注「位置学习中」。" +
-        "上车时会把当时的定位记进本机行程记录，供以后学习上车点。",
+        "上车时会将当时的定位写入本机行程记录，用于学习上车点。",
         fontSize = 12.sp, lineHeight = 17.sp, color = Fuse.dim(dark))
 }
 
@@ -213,16 +221,16 @@ fun AlightField(value: String, onChange: (String) -> Unit, metro: Boolean, label
         when {
             c == null || value.isBlank() -> {}
             c.exact != null -> Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("已匹配数据源里的「${c.exact}」", fontSize = 12.sp, color = Fuse.BusGreen, modifier = Modifier.weight(1f))
-                if (c.exact != value.trim()) GlassChip(selected = false, onClick = { onChange(c.exact) }, label = "用「${c.exact}」")
+                Text("已匹配数据源中的「${c.exact}」", fontSize = 12.sp, color = Fuse.BusGreen, modifier = Modifier.weight(1f))
+                if (c.exact != value.trim()) GlassChip(selected = false, onClick = { onChange(c.exact) }, label = "使用「${c.exact}」")
             }
             c.suggestions.isNotEmpty() -> {
-                Text("数据源里没有完全一致的站名，是不是：", fontSize = 12.sp, color = Fuse.Amber)
+                Text("数据源中没有完全一致的站名，是否为：", fontSize = 12.sp, color = Fuse.Amber)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     c.suggestions.forEach { n -> GlassChip(selected = false, onClick = { onChange(n) }, label = n) }
                 }
             }
-            else -> Text("数据源里没有这个站：到站提醒按乘车时长估算", fontSize = 12.sp, color = Fuse.dim(dark))
+            else -> Text("数据源中没有此站：到站提醒按乘车时长估算", fontSize = 12.sp, color = Fuse.dim(dark))
         }
     }
 }
@@ -259,11 +267,11 @@ fun BusPicker(
     LaunchedEffect(Unit) {
         if (!searchable) return@LaunchedEffect
         val loc = Loc.current(ctx)
-        if (loc == null) { nearbyError = "拿不到位置，可以直接搜索"; return@LaunchedEffect }
+        if (loc == null) { nearbyError = "无法获取位置，请使用搜索"; return@LaunchedEffect }
         nearby = withContext(Dispatchers.IO) {
             runCatching { Transit.nearbyStops(loc.latitude, loc.longitude) }.getOrNull()
         }?.filter { !it.isSubway && it.lines.isNotEmpty() }
-        if (nearby == null) nearbyError = "附近站点加载失败，可以直接搜索"
+        if (nearby == null) nearbyError = "附近站点加载失败，请使用搜索"
     }
     LaunchedEffect(query) {
         val q = query.trim()
@@ -311,13 +319,13 @@ fun BusPicker(
                     GlassCard {
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             GlassField(line, { line = it }, label = "线路，如 105", singleLine = true, modifier = Modifier.fillMaxWidth())
-                            GlassField(stop, { stop = it }, label = "在哪一站上车", singleLine = true, modifier = Modifier.fillMaxWidth())
+                            GlassField(stop, { stop = it }, label = "上车站", singleLine = true, modifier = Modifier.fillMaxWidth())
                             AlightField(alight, { alight = it }, metro = false, label = "下车站（可选，用于回程）")
                             ManualNote()
                             PillButton(onClick = {
                                 when {
-                                    line.isBlank() -> Toast.makeText(ctx, "请填线路", Toast.LENGTH_SHORT).show()
-                                    stop.isBlank() -> Toast.makeText(ctx, "请填上车站", Toast.LENGTH_SHORT).show()
+                                    line.isBlank() -> Toast.makeText(ctx, "请填写线路", Toast.LENGTH_SHORT).show()
+                                    stop.isBlank() -> Toast.makeText(ctx, "请填写上车站", Toast.LENGTH_SHORT).show()
                                     else -> onPicked(ManualEntry.bus(line, stop, alight))
                                 }
                             }, modifier = Modifier.fillMaxWidth()) { Text("记下", fontWeight = FontWeight.Bold) }
@@ -328,13 +336,14 @@ fun BusPicker(
         }
 
         BusStage.Search -> PickerScaffold("添加公交", onBack) {
-            item { SearchField(query, "搜线路号或站名") { query = it } }
-            if (query.isBlank()) routeEntry(onFromRoutes) else routeHits(myRoutes, Candidate.Type.BUS, query, onRouteHit)
+            item { SearchField(query, "搜索线路号或站名") { query = it } }
+            val myHits = if (query.isBlank() || onRouteHit == null) emptyList() else RouteSearch.search(myRoutes, Candidate.Type.BUS, query)
+            if (query.isBlank()) routeEntry(onFromRoutes) else routeHits(myHits, onRouteHit)
             if (busy) loading()
             if (query.isBlank()) {
                 header("附近站点")
                 when {
-                    nearby != null && nearby!!.isEmpty() -> hint("附近没有公交站，试试搜索")
+                    nearby != null && nearby!!.isEmpty() -> hint("附近没有公交站，请使用搜索")
                     nearby != null -> glassGroup(nearby!!.groupBy { it.name }.values.toList(), key = "nearby") { group ->
                         val st = group.first()
                         GlassRow(
@@ -353,14 +362,15 @@ fun BusPicker(
                 when {
                     searching && r == null -> loading()
                     r == null -> {
-                        hint("搜索失败，检查网络")
-                        manualEntryRow(query, emphasize = true, what = "线路") { stage = manualFrom(query) }
+                        if (searchable) sourceHeader()
+                        hint("搜索失败，请检查网络连接")
+                        manualEntryRow(query, emphasize = true, what = "线路", elsewhere = myHits.isNotEmpty()) { stage = manualFrom(query) }
                     }
                     else -> {
                         val lines = r.lines.filter { !it.isSubway }
                         val stations = r.stations.filter { !it.isSubway }
                         val none = lines.isEmpty() && stations.isEmpty()
-                        if (lines.isNotEmpty()) header("线路")
+                        if (searchable) sourceHeader()
                         glassGroup(lines, key = "lines") { l ->
                             GlassRow(
                                 headline = lineText(l.name), bold = true,
@@ -369,7 +379,6 @@ fun BusPicker(
                                 onClick = { stage = BusStage.Line(l.name, l.dirs, 0) },
                             )
                         }
-                        if (stations.isNotEmpty()) header("站点")
                         glassGroup(stations, key = "stations") { st ->
                             GlassRow(
                                 headline = st.name,
@@ -377,7 +386,7 @@ fun BusPicker(
                                 onClick = { stage = BusStage.Station(st.name, st.siteId, st.sameNameId, emptyList()) },
                             )
                         }
-                        if (!searching) manualEntryRow(query, emphasize = none, what = "线路") { stage = manualFrom(query) }
+                        if (!searching) manualEntryRow(query, emphasize = none, what = "线路", elsewhere = myHits.isNotEmpty()) { stage = manualFrom(query) }
                     }
                 }
             }
@@ -399,7 +408,7 @@ fun BusPicker(
                 when {
                     ps == null -> loading()
                     failed -> {
-                        hint("这个站没查到线路")
+                        hint("未查询到经过此站的线路")
                         manualEntryRow(s.title, emphasize = true, what = "线路") { stage = BusStage.Manual("", s.title) }
                     }
                     else -> ps.forEachIndexed { i, p ->
@@ -425,7 +434,7 @@ fun BusPicker(
                 detail = withContext(Dispatchers.IO) { runCatching { Transit.lineDetail(dir.lineId) }.getOrNull() }
                 failed = detail == null
             }
-            PickerScaffold("${lineText(s.name)} · 选上车站", { stage = BusStage.Search }) {
+            PickerScaffold("${lineText(s.name)} · 选择上车站", { stage = BusStage.Search }) {
                 if (s.dirs.size > 1) item {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         s.dirs.forEachIndexed { i, d ->
@@ -449,7 +458,7 @@ fun BusPicker(
             }
         }
 
-        is BusStage.Alight -> PickerScaffold("在哪下车？", { stage = BusStage.Search }) {
+        is BusStage.Alight -> PickerScaffold("选择下车站", { stage = BusStage.Search }) {
             item {
                 val dark = isSystemInDarkTheme()
                 GlassCard {
@@ -460,7 +469,7 @@ fun BusPicker(
                             fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Fuse.ink(dark))
                     }
                     Spacer(Modifier.height(6.dp))
-                    Text("选了下车站就能一键生成回程，也可以跳过", fontSize = 12.sp, color = Fuse.dim(dark))
+                    Text("选择下车站后可一键生成回程，也可跳过", fontSize = 12.sp, color = Fuse.dim(dark))
                     Spacer(Modifier.height(10.dp))
                     PillButton(secondary = true, onClick = { finish(s.detail, s.board, "") }) { Text("跳过") }
                 }
@@ -518,8 +527,8 @@ fun MetroPicker(
     @Composable
     fun ScheduleFields() {
         val dark = isSystemInDarkTheme()
-        Stepper("高峰几分钟一班", headway, 1, 30) { headway = it }
-        Stepper("平峰几分钟一班", offPeak, 1, 30) { offPeak = it }
+        Stepper("高峰发车间隔（分钟）", headway, 1, 30) { headway = it }
+        Stepper("平峰发车间隔（分钟）", offPeak, 1, 30) { offPeak = it }
         Text("数据源没有地铁实时位置，按本站首班 + 间隔推算，显示为「约 X 分」。高峰指工作日早 7 点到 9 点、晚 17 点到 19 点半。",
             fontSize = 12.sp, lineHeight = 17.sp, color = Fuse.dim(dark))
     }
@@ -531,7 +540,7 @@ fun MetroPicker(
             item {
                 GlassCard {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        GlassField(manualStop, { manualStop = it }, label = "在哪个地铁站上车", singleLine = true,
+                        GlassField(manualStop, { manualStop = it }, label = "上车地铁站", singleLine = true,
                             modifier = Modifier.fillMaxWidth())
                         GlassField(lineName, { lineName = it }, label = "线路，如 2号线", singleLine = true,
                             modifier = Modifier.fillMaxWidth())
@@ -539,7 +548,7 @@ fun MetroPicker(
                         ScheduleFields()
                         ManualNote()
                         PillButton(onClick = {
-                            if (manualStop.isBlank()) Toast.makeText(ctx, "请填上车站", Toast.LENGTH_SHORT).show()
+                            if (manualStop.isBlank()) Toast.makeText(ctx, "请填写上车站", Toast.LENGTH_SHORT).show()
                             else onPicked(ManualEntry.metro(lineName, manualStop, alight, headway, offPeak))
                         }, modifier = Modifier.fillMaxWidth()) { Text("记下", fontWeight = FontWeight.Bold) }
                     }
@@ -548,17 +557,20 @@ fun MetroPicker(
         }
     } else if (c == null) {
         PickerScaffold("添加地铁", onBack) {
-            item { SearchField(query, "搜地铁站名") { query = it } }
-            if (query.isBlank()) routeEntry(onFromRoutes) else routeHits(myRoutes, Candidate.Type.METRO, query, onRouteHit)
+            item { SearchField(query, "搜索地铁站名") { query = it } }
+            val myHits = if (query.isBlank() || onRouteHit == null) emptyList() else RouteSearch.search(myRoutes, Candidate.Type.METRO, query)
+            if (query.isBlank()) routeEntry(onFromRoutes) else routeHits(myHits, onRouteHit)
             val r = result
             when {
-                query.isBlank() -> hint("输入在哪个地铁站上车")
+                query.isBlank() -> hint("请输入上车的地铁站")
                 searching && r == null -> loading()
                 r == null -> {
-                    hint("搜索失败，检查网络")
-                    manualEntryRow(query, emphasize = true, what = "地铁站") { startManual(query) }
+                    if (searchable) sourceHeader()
+                    hint("搜索失败，请检查网络连接")
+                    manualEntryRow(query, emphasize = true, what = "地铁站", elsewhere = myHits.isNotEmpty()) { startManual(query) }
                 }
                 else -> {
+                    if (searchable) sourceHeader()
                     glassGroup(r, key = "metro-stations") { st ->
                         GlassRow(
                             headline = st.name,
@@ -566,7 +578,7 @@ fun MetroPicker(
                             onClick = { chosen = st },
                         )
                     }
-                    if (!searching) manualEntryRow(query, emphasize = r.isEmpty(), what = "地铁站") { startManual(query) }
+                    if (!searching) manualEntryRow(query, emphasize = r.isEmpty(), what = "地铁站", elsewhere = myHits.isNotEmpty()) { startManual(query) }
                 }
             }
         }
@@ -675,11 +687,11 @@ fun ShuttleEditor(initial: Candidate?, onBack: () -> Unit, onDone: (Candidate) -
                 GlassField(
                     times, { times = it }, label = "发车时刻，如 07:20 07:40 08:00", singleLine = false,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
-                    supportingText = { Text(if (parsed.isEmpty()) "还没识别到时刻" else "共 ${parsed.size} 班：" + parsed.joinToString(" ") { hhmm(it) }) },
+                    supportingText = { Text(if (parsed.isEmpty()) "尚未识别到发车时刻" else "共 ${parsed.size} 班：" + parsed.joinToString(" ") { hhmm(it) }) },
                     modifier = Modifier.fillMaxWidth(),
                 )
                 // 也可以用滚轮选一个时刻，追加到上面
-                PillButton(secondary = true, onClick = { pickDep = true }) { Text("+ 选一个时刻") }
+                PillButton(secondary = true, onClick = { pickDep = true }) { Text("+ 添加时刻") }
               }
             }
         }
@@ -689,17 +701,17 @@ fun ShuttleEditor(initial: Candidate?, onBack: () -> Unit, onDone: (Candidate) -
                 val dark = isSystemInDarkTheme()
                 SectionLabel("上车点")
                 Text(
-                    if (lat != null && stopName.isNotEmpty()) "已选：$stopName" else if (lat != null) "已用当前位置" else "还没选",
+                    if (lat != null && stopName.isNotEmpty()) "已选：$stopName" else if (lat != null) "已用当前位置" else "未选择",
                     fontSize = 15.sp, color = Fuse.ink(dark),
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     PillButton(secondary = true, onClick = { locate.start() }) {
-                        Text(if (locate.busy) "定位中…" else "用我现在的位置")
+                        Text(if (locate.busy) "定位中…" else "使用当前位置")
                     }
                 }
                 GlassField(stopName, { stopName = it }, label = "上车点名称", singleLine = true,
                     modifier = Modifier.fillMaxWidth())
-                SearchField(query, "搜一个离上车点近的站，借用它的位置") { query = it }
+                SearchField(query, "搜索上车点附近的站点，使用其位置") { query = it }
               }
             }
         }
@@ -718,8 +730,8 @@ fun ShuttleEditor(initial: Candidate?, onBack: () -> Unit, onDone: (Candidate) -
                 onClick = {
                     val la = lat; val ln = lng
                     when {
-                        parsed.isEmpty() -> Toast.makeText(ctx, "请填发车时刻", Toast.LENGTH_SHORT).show()
-                        la == null || ln == null -> Toast.makeText(ctx, "请选上车点", Toast.LENGTH_SHORT).show()
+                        parsed.isEmpty() -> Toast.makeText(ctx, "请填写发车时刻", Toast.LENGTH_SHORT).show()
+                        la == null || ln == null -> Toast.makeText(ctx, "请选择上车点", Toast.LENGTH_SHORT).show()
                         else -> onDone(Candidate(
                             type = Candidate.Type.SHUTTLE, name = name.trim().ifEmpty { "通勤车" },
                             stopName = stopName.trim().ifEmpty { "通勤车上车点" }, lat = la, lng = ln, departures = parsed,

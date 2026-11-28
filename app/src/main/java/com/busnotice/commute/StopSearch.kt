@@ -35,6 +35,10 @@ object StopSearch {
 
     fun unregister(id: String) { sources.removeAll { it.id == id } }
 
+    /** 可用来源的名称（多个时以「、」连接），用于搜索结果的分组标题 */
+    fun title(): String = sources.filter { runCatching { it.available() }.getOrDefault(false) }
+        .joinToString("、") { it.title }
+
     /** 至少有一个可以查询的来源 */
     fun available(): Boolean = sources.any { runCatching { it.available() }.getOrDefault(false) }
 

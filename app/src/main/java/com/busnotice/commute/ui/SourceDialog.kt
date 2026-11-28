@@ -47,13 +47,14 @@ fun SourceDialog(dark: Boolean, onDismiss: () -> Unit) {
                 } else {
                     DataModeChoice(mode) { mode = it }
                 }
-                TextButton(onClick = { advanced = !advanced }) {
+                // 区域编号只供接入的数据源使用；演示数据与边用边学不读取，不显示
+                if (Transit.hasExtraSource) TextButton(onClick = { advanced = !advanced }) {
                     Text(if (advanced) "收起高级选项" else "高级选项", color = dim)
                 }
-                if (advanced) {
+                if (Transit.hasExtraSource && advanced) {
                     GlassField(
                         region, { region = it }, label = "区域编号",
-                        supportingText = { Text("仅供接入的数据源使用，一般不用填；换城市时按数据源说明修改") },
+                        supportingText = { Text("仅供接入的数据源使用，通常无需填写；更换城市时按数据源说明修改") },
                     )
                 }
             }
@@ -69,7 +70,7 @@ fun SourceDialog(dark: Boolean, onDismiss: () -> Unit) {
     )
 }
 
-/** 线路数据从哪来：演示数据 / 导入文件（即将支持）/ 边用边学。引导和数据源对话框共用 */
+/** 线路数据从哪来：演示数据 / 边用边学。引导和数据源对话框共用 */
 @Composable
 fun DataModeChoice(mode: Transit.DataMode, onChange: (Transit.DataMode) -> Unit) {
     val dim = Fuse.dim(androidx.compose.foundation.isSystemInDarkTheme())
@@ -77,13 +78,12 @@ fun DataModeChoice(mode: Transit.DataMode, onChange: (Transit.DataMode) -> Unit)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             GlassChip(selected = mode == Transit.DataMode.LEARN, onClick = { onChange(Transit.DataMode.LEARN) }, label = "边用边学")
             GlassChip(selected = mode == Transit.DataMode.DEMO, onClick = { onChange(Transit.DataMode.DEMO) }, label = "演示数据")
-            GlassChip(selected = false, onClick = {}, label = "导入线路文件 · 即将支持", enabled = false)
         }
         Text(
             when (mode) {
-                Transit.DataMode.LEARN -> "不接任何数据源：线路名和站名直接记下（如「2号线」「105」），" +
-                    "上车点位置和时刻靠你的行程记录逐步学习，全部只在本机。"
-                Transit.DataMode.DEMO -> "内置的虚构「演示城市」，用来熟悉流程；搜不到你所在城市的线路和站点。"
+                Transit.DataMode.LEARN -> "不接入任何数据源。线路名和站名直接记下（如「2号线」「105路」），" +
+                    "上车点位置和时刻根据本机行程记录逐步学习，数据仅保存在本机。"
+                Transit.DataMode.DEMO -> "内置虚构的「演示城市」，用于熟悉使用流程，不包含真实城市的线路与站点。"
             },
             fontSize = 12.sp, lineHeight = 17.sp, color = dim,
         )
