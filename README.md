@@ -1,5 +1,12 @@
 # 通勤胶囊 CommuteCapsule
 
+<p align="center">
+  <a href="https://github.com/Invalided/CommuteCapsule/releases"><img src="https://img.shields.io/github/v/release/Invalided/CommuteCapsule?include_prereleases&label=version&color=E8C27A" alt="version"></a>
+  <img src="https://img.shields.io/badge/Android-12%2B-3DDC84?logo=android&logoColor=white" alt="Android 12+">
+  <img src="https://img.shields.io/badge/Kotlin-2.1-7F52FF?logo=kotlin&logoColor=white" alt="Kotlin 2.1">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-2E7D32" alt="license AGPL-3.0"></a>
+</p>
+
 一个本地优先的 Android 通勤陪伴 App：自动识别出门时间、所乘的公交或地铁段以及剩余站数，在系统的实时通知胶囊中全程提醒，到站前提示下车。所有学习都在手机本地完成，App 不上传任何行程数据；原始定位和行程轨迹在本机加密存储，密钥保存在系统密钥库中，不随备份迁移。开启系统备份时，行程和学习结果可随手机备份与换机迁移，原始定位记录不备份（见 [PRIVACY.md](PRIVACY.md)）。
 
 > 本仓库只包含引擎、界面和通用数据接口，**不包含任何真实线路、站点或到站数据**。可使用内置的虚构「演示城市」体验完整流程；日常使用时，在「我的线路」中按乘车顺序填写站名即可建立线路，站点位置由本机行程记录逐步学习。
@@ -106,3 +113,7 @@ cp -r examples/json-source app/src/extra   # 复制模板
 ## 许可
 
 [AGPL-3.0](LICENSE)。使用的第三方库（AndroidX、Kotlin 协程、ZXing core）均为 Apache-2.0 许可。
+
+## 社区
+
+欢迎在 [LINUX DO](https://linux.do) 社区交流与反馈。
