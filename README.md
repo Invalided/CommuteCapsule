@@ -1,4 +1,10 @@
+<div align="center">
+
+<img src="docs/images/icon.svg" width="80" height="80" alt="通勤胶囊图标">
+
 # 通勤胶囊 CommuteCapsule
+
+**本地优先的 Android 通勤陪伴应用**
 
 <p align="center">
   <a href="https://github.com/Invalided/CommuteCapsule/releases"><img src="https://img.shields.io/github/v/release/Invalided/CommuteCapsule?include_prereleases&label=version&color=E8C27A" alt="version"></a>
@@ -6,6 +12,8 @@
   <img src="https://img.shields.io/badge/Kotlin-2.1-7F52FF?logo=kotlin&logoColor=white" alt="Kotlin 2.1">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-2E7D32" alt="license AGPL-3.0"></a>
 </p>
+
+</div>
 
 一个本地优先的 Android 通勤陪伴 App：自动识别出门时间、所乘的公交或地铁段以及剩余站数，在系统的实时通知胶囊中全程提醒，到站前提示下车。所有学习都在手机本地完成，App 不上传任何行程数据；原始定位和行程轨迹在本机加密存储，密钥保存在系统密钥库中，不随备份迁移。开启系统备份时，行程和学习结果可随手机备份与换机迁移，原始定位记录不备份（见 [PRIVACY.md](PRIVACY.md)）。
 
