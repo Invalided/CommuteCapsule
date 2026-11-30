@@ -164,6 +164,8 @@ class CommuteService : Service() {
         private const val ENTER_RETRY_MS = 2 * 60_000L
         /** 高精度网络定位否决基站进站的最小距离（米） */
         private const val ENTER_VETO_NET_M = 3_000.0
+        /** 前一段为地面交通时，预计到达换乘点前多久开始每分钟唤醒 */
+        private const val XFER_WAKE_MS = 12 * 60_000L
         /** 换乘提醒缺少新鲜定位时，等待主动定位的最长时间 */
         private const val XFER_HOLD_MS = 90_000L
         // 换乘提醒与到站判定的约束参数（沿线 HMM、地面段卡尔曼仅旁路记录，不参与判定）
@@ -242,6 +244,7 @@ class CommuteService : Service() {
     private var manualRun = false
     private var riding = false          // 最后一段已上车，正在去下车站
     private var transferAlerted = false
+    private var xferWakeLogged = false
     private var xferHoldSince = 0L
     @Volatile private var lastNetCause: NetDiag.Cause? = null
     // 「现在走」之后的步行跟踪：提醒时刻、当时估计的步行秒数、开始走路的时刻（加速度确认）
@@ -337,7 +340,7 @@ class CommuteService : Service() {
         placeStart = null; arrived = false; lastPlace = null; placeSince = 0L; startLabel = null; busHitTimes.clear(); tail = false; tailFixes.clear(); startVoted = false
         legIdx = 0; boardedAt = 0L; nearSince = 0L; busAtStopAt = 0L; fastFixes = 0; alertedKey = null; planDone = false; planAlerted = ""; resetWalkCommit(); xferArriveAt = 0L
         maxStops.clear(); maxEta.clear()
-        manualRun = manual; pendingBoardAt = 0L; pendingBoardLoc = null; boardCommitted = false; riding = false; transferAlerted = false; xferHoldSince = 0L; arriveAlertedAt = 0L
+        manualRun = manual; pendingBoardAt = 0L; pendingBoardLoc = null; boardCommitted = false; riding = false; transferAlerted = false; xferWakeLogged = false; xferHoldSince = 0L; arriveAlertedAt = 0L
         speeds.clear(); routeHits.clear(); lastGpsFix = null
         hmm = null; hmmLeg = -1; kf = null; kfLeg = -1; kfLoggedAt = 0L
         resetBusRide(); busRoute = null; busRouteLine = ""
@@ -1002,7 +1005,11 @@ class CommuteService : Service() {
         val waitingBus = !riding && !leg.isMetroOnly() && (legIdx == 0 || alightAt > 0 || (connecting && now >= expectArrive - 5 * 60_000L))
         val soonBus = (a.arrival?.etaSec?.let { it in 0..900 } == true) || (tt != null && tt.atMs - now <= 15 * 60_000L) ||
             (connecting && alightAt > 0)
-        if (waitingBus && soonBus) WakeAlarm.arm(this, now + 60_000L) else WakeAlarm.cancel(this)
+        // 地面段驶向换乘点：预计到达前 [XFER_WAKE_MS] 起每分钟叫醒一次，避免熄屏冻结错过换乘提醒
+        val approachXfer = legIdx > 0 && boardedAt > 0 && !transferAlerted && prev?.isMetroOnly() == false &&
+            connecting && expectArrive > 0 && now >= expectArrive - XFER_WAKE_MS && now < expectArrive + 5 * 60_000L
+        if (approachXfer && !xferWakeLogged) { xferWakeLogged = true; TraceLog.event("xfer_wake", "expect" to expectArrive) }
+        if ((waitingBus && soonBus) || approachXfer) WakeAlarm.arm(this, now + 60_000L) else WakeAlarm.cancel(this)
         a.option?.candidate?.let { lastCand = it }
         // 先坐地铁再换公交、还没出发：倒推「最晚几点走，到换乘站刚好赶上公交」
         val plan = if (!planDone && legIdx == 0 && boardedAt == 0L && nearSince == 0L && leg.isMetroOnly())
