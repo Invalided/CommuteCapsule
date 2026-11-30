@@ -1,6 +1,7 @@
 // 离线回放：把历史行程记录逐条喂给 engine 包中的判断逻辑，输出每天的决策序列（JSON）。
-// 用法：java -cp ... ReplayKt <轨迹目录> <行程配置.json> <输出.json> [hmm][,kf]
-// 带 hmm 时地铁段改用沿线 HMM；带 kf 时地面段换乘提醒改用卡尔曼滤波。模型均只由当天之前的记录学习。
+// 用法：java -cp ... ReplayKt <轨迹目录> <行程配置.json> <输出.json> [hmm][,kf][,cell]
+// 带 hmm 时地铁段改用沿线 HMM；带 kf 时地面段换乘提醒改用卡尔曼滤波；带 cell 时地面段另用基站锚点。
+// 模型均只由当天之前的记录学习。
 import com.busnotice.commute.AccMotion
 import com.busnotice.commute.CellSnap
 import com.busnotice.commute.MetroEta
@@ -12,6 +13,7 @@ import com.busnotice.commute.engine.MetroEngine
 import com.busnotice.commute.engine.MetroLine
 import com.busnotice.commute.engine.Point
 import com.busnotice.commute.engine.Signals
+import com.busnotice.commute.engine.SurfaceCells
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -88,13 +90,33 @@ fun busSeries(rows: List<JSONObject>, cfg: TripCfg): List<Pair<Double, Long>>? {
     return fx.filter { it.optLong("ft") <= arr && it.optDouble("acc") <= 50 && it.optString("p") == "gps" }.map { d(it) to arr - it.optLong("ft") }.takeIf { it.size >= 3 }
 }
 
-fun replayDay(rows: List<JSONObject>, cfg: TripCfg, eta: Map<Long, Long>, rideMs: Long?, line: MetroLine?, prof: DistProfile?): JSONArray? {
+/** 历史一天地面段（第 0 段）各基站首次出现时距到达换乘点的毫秒数；到达以首次进入换乘点 300 米为准 */
+fun busCells(rows: List<JSONObject>, cfg: TripCfg): Map<Long, Long>? {
+    if (cfg.legs.size < 2 || cfg.legs[0].metro) return null
+    val st = cfg.legs[1].board ?: return null
+    val b = rows.firstOrNull { it.optString("k") == "ev" && it.optString("e") == "boarded" && it.optInt("leg") == 0 } ?: return null
+    val at = b.optLong("at", b.getLong("t"))
+    val arr = rows.firstOrNull { it.optString("k") == "loc" && it.optLong("ft") > at && it.optDouble("acc") <= 100 &&
+        Dist.m(it.getDouble("lat"), it.getDouble("lng"), st.lat, st.lng) <= 300 }?.optLong("ft") ?: return null
+    if (arr - at > 60 * 60_000L) return null
+    val out = LinkedHashMap<Long, Long>()
+    for (o in rows) {
+        val t = o.getLong("t")
+        if (o.optString("k") != "cell" || t <= at || t >= arr) continue
+        val c = cellOf(o); if (c.nrTac != null && c.nrTac in cfg.metroTacs) continue
+        c.enb?.toLong()?.let { e -> if (e !in out) out[e] = arr - t }
+    }
+    return out
+}
+
+fun replayDay(rows: List<JSONObject>, cfg: TripCfg, eta: Map<Long, Long>, rideMs: Long?, line: MetroLine?, prof: DistProfile?,
+              surf: Map<Long, Long>? = null): JSONArray? {
     val win = rows.filter { val h = hour(it.getLong("t")); h >= cfg.fromHour && h < cfg.toHour }
     if (win.isEmpty()) return null
     val startedAt = win.firstOrNull { it.optString("e") == "start" }?.getLong("t") ?: win.first().getLong("t")
     val legs = cfg.legs.mapIndexed { i, l -> if (i == 0 && rideMs != null) l.copy(rideMs = rideMs) else l }
     val sig = Signals().apply { start(startedAt) }
-    val eng = MetroEngine(legs, { it != null && it in cfg.metroTacs }, eta, sig, startedAt, line, prof)
+    val eng = MetroEngine(legs, { it != null && it in cfg.metroTacs }, eta, sig, startedAt, line, prof, surf)
     var nextTick = startedAt
     var lastCell: CellSnap? = null
     var lastAny = startedAt
@@ -138,7 +160,7 @@ fun replayDay(rows: List<JSONObject>, cfg: TripCfg, eta: Map<Long, Long>, rideMs
 
 fun main(args: Array<String>) {
     val dir = File(args[0]); val cfgs = loadCfg(File(args[1])); val outF = File(args[2]); val modes = args.getOrNull(3)?.split(',')?.toSet() ?: emptySet()
-    val useHmm = "hmm" in modes; val useKf = "kf" in modes
+    val useHmm = "hmm" in modes; val useKf = "kf" in modes; val useCell = "cell" in modes
     val result = JSONObject()
     for (cfg in cfgs) {
         val files = dir.listFiles { f -> f.name.endsWith("_${cfg.key}.jsonl") }!!.sortedBy { it.name }
@@ -146,16 +168,19 @@ fun main(args: Array<String>) {
         val pastRides = ArrayList<List<Pair<Long, Long>>>()
         val pastMs = ArrayList<Long>()
         val pastBus = ArrayList<List<Pair<Double, Long>>>()
+        val pastCells = ArrayList<Map<Long, Long>>()
         for (f in files) {
             val lines = f.readLines()
             val rows = lines.mapNotNull { runCatching { JSONObject(it) }.getOrNull() }.sortedBy { it.getLong("t") }
             val eta = MetroEta.build(pastRides)
             val ride = median(pastMs.takeLast(14))
             replayDay(rows, cfg, eta, ride, if (useHmm) MetroLine.learn(pastRides) else null,
-                if (useKf && pastBus.isNotEmpty()) DistProfile(pastBus.takeLast(14)) else null)?.let { perTrip.put(f.name.substringBefore('_'), it) }
+                if (useKf && pastBus.isNotEmpty()) DistProfile(pastBus.takeLast(14)) else null,
+                if (useCell) SurfaceCells.learn(pastCells) else null)?.let { perTrip.put(f.name.substringBefore('_'), it) }
             // 当天结束后才把当天加入「历史」，与在线学习的时序一致
             MetroEta.traceRide(lines) { it != null && it in cfg.metroTacs }?.let { pastRides += it }
             busSeries(rows, cfg)?.let { pastBus += it }
+            busCells(rows, cfg)?.let { pastCells += it }
             learnedRide(rows, cfg)?.takeIf { it in 5 * 60_000L..60 * 60_000L }?.let { pastMs += it }
         }
         result.put(cfg.key, perTrip)

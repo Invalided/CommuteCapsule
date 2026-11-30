@@ -27,6 +27,8 @@ class MetroEngine(
     private val hmmLine: MetroLine? = null,
     /** 不为空时启用地面段卡尔曼：换乘提醒按滤波后的距离与历史「距离 → 剩余时间」曲线提前发出。 */
     private val busProfile: DistProfile? = null,
+    /** 不为空时启用地面段基站锚点（[SurfaceCells]）：基站号 → 首次出现时距到达换乘点的毫秒数。 */
+    private val surfaceEta: Map<Long, Long>? = null,
 ) {
     val out = ArrayList<EngineEvent>()
     var legIdx = 0; private set
@@ -48,6 +50,8 @@ class MetroEngine(
     private var hmmDepartEmitted = false
     private var kf: KalmanTrack? = null
     private var kfLegIdx = -1
+    private var busFpAt = 0L
+    private val busFpSeen = HashSet<Long>()
 
     private fun emit(name: String, now: Long, at: Long, vararg kv: Pair<String, Any?>) { out += EngineEvent(name, now, at, mapOf(*kv)) }
     private val cur get() = legs[legIdx]
@@ -100,6 +104,7 @@ class MetroEngine(
         transferAlerted = false; xferHoldSince = 0L; alightAt = 0L
         fenceFixes.clear(); stillSince = 0L; lastFastAt = 0L
         fpEtaAt = 0L; fpSeen.clear()
+        busFpAt = 0L; busFpSeen.clear()
     }
 
     fun onCell(s: CellSnap) {
@@ -113,6 +118,7 @@ class MetroEngine(
                 emit("fp_eta", s.t, fpEtaAt, "enb" to e)
             }
         }
+        surfaceFeed(s, underground)
         val edge = gate.feed(s)
         if (edge == null && enterVetoAt > 0 && underground && gate.sawMetro) {
             if (!cur.metro || riding || stationAt > 0) enterVetoAt = 0L
@@ -183,6 +189,17 @@ class MetroEngine(
     }
 
     /** 周期判断，返回下一次判断的间隔（毫秒），节奏与 CommuteService 的在线判定相近。 */
+    /** 公交驶向换乘点途中：见到锚点基站即估计到达时刻，取各锚点中最早的一个 */
+    private fun surfaceFeed(s: CellSnap, underground: Boolean) {
+        val m = surfaceEta ?: return
+        if (underground || legIdx == 0 || prev?.metro != false || boardedAt == 0L || transferAlerted) return
+        val e = s.enb?.toLong() ?: return
+        if (!busFpSeen.add(e)) return
+        val rem = m[e] ?: return
+        val at = s.t + rem
+        if (busFpAt == 0L || at < busFpAt) { busFpAt = at; emit("bus_fp_eta", s.t, at, "enb" to e) }
+    }
+
     fun tick(now: Long): Long {
         val leg = cur
         val p = prev
@@ -228,10 +245,14 @@ class MetroEngine(
         } else if (tFresh) xferHoldSince = 0L
         val kfRem = if (p?.metro == false) kfRemainingMs(now) else null
         val kfOk = kfRem != null && kfRem <= KF_LEAD_MS
-        if (legIdx > 0 && boardedAt > 0 && !transferAlerted && ((nearest != null && nearest <= 500) || timeOk || kfOk)) {
+        // 基站锚点：到达前 [CELL_LEAD_MS] 提醒；有新鲜 GPS 且离换乘点仍远时不采用
+        val cellOk = busFpAt > 0 && p?.metro == false && now >= busFpAt - CELL_LEAD_MS && now < busFpAt + 5 * 60_000L &&
+            !(tFresh && loc!!.gps && nearest != null && nearest > CELL_GATE_M)
+        if (legIdx > 0 && boardedAt > 0 && !transferAlerted && ((nearest != null && nearest <= 500) || timeOk || kfOk || cellOk)) {
             transferAlerted = true
             val kv = mutableListOf<Pair<String, Any?>>("nearest" to nearest?.toInt(), "byTime" to timeOk, "fp" to (fpArrive > 0))
             if (busProfile != null) { kv += "kf" to kfOk; kv += "kfRem" to kfRem?.let { it / 1000 } }
+            if (surfaceEta != null) kv += "cell" to cellOk
             emit("transfer_alert", now, now, *kv.toTypedArray())
         }
         val onMetro = connecting && fromMetro && now < expectArrive - 5 * 60_000L
@@ -314,6 +335,8 @@ class MetroEngine(
         const val HMM_TERM_P = 0.8
         const val HMM_GATE_M = 2_500.0
         const val KF_LEAD_MS = 150_000L
+        const val CELL_LEAD_MS = 120_000L
+        const val CELL_GATE_M = 2_500.0
         const val KF_MAX_EXTRAP_MS = 180_000L
         const val ENTER_VETO_ACC = 50f
         const val ENTER_VETO_NET_M = 3_000.0
