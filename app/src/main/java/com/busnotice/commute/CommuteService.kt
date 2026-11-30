@@ -17,6 +17,7 @@ import com.busnotice.commute.engine.Dist
 import com.busnotice.commute.engine.DistProfile
 import com.busnotice.commute.engine.Fix
 import com.busnotice.commute.engine.KalmanTrack
+import com.busnotice.commute.engine.MetroEngine
 import com.busnotice.commute.engine.MetroHmm
 import com.busnotice.commute.engine.MetroLine
 import com.busnotice.commute.engine.Point
@@ -168,7 +169,7 @@ class CommuteService : Service() {
         private const val XFER_WAKE_MS = 12 * 60_000L
         /** 换乘提醒缺少新鲜定位时，等待主动定位的最长时间 */
         private const val XFER_HOLD_MS = 90_000L
-        // 换乘提醒与到站判定的约束参数（沿线 HMM、地面段卡尔曼仅旁路记录，不参与判定）
+        // 换乘提醒与到站判定的约束参数
         /** 前一段为地面交通时，换乘提醒的地理围栏半径（米）：只在离下一段上车站这么近时提醒。 */
         private const val SURFACE_FENCE_M = 200.0
         /** 到站时刻的常识下限：不早于上车后本段典型乘车时长的这一比例。 */
@@ -342,7 +343,7 @@ class CommuteService : Service() {
         maxStops.clear(); maxEta.clear()
         manualRun = manual; pendingBoardAt = 0L; pendingBoardLoc = null; boardCommitted = false; riding = false; transferAlerted = false; xferWakeLogged = false; xferHoldSince = 0L; arriveAlertedAt = 0L
         speeds.clear(); routeHits.clear(); lastGpsFix = null
-        hmm = null; hmmLeg = -1; kf = null; kfLeg = -1; kfLoggedAt = 0L
+        hmm = null; hmmLeg = -1; hmmEtaLeg = -1; kf = null; kfLeg = -1; kfLoggedAt = 0L
         resetBusRide(); busRoute = null; busRouteLine = ""
         power = null; highSince = 0L; coolUntil = 0L
         setPower(Power.HIGH) // 预热：先拿到一个准的位置
@@ -879,7 +880,7 @@ class CommuteService : Service() {
                 window && stillSince > 0 && now - stillSince >= 90_000 && (inFence || dist == null) -> "fence+still"
                 // 服务基站 150 秒以上没换：列车在跑时一两分钟就换一次，长时间不换 = 人已经停下来了（下车在站里等）
                 window && cellStill != null && cellStill >= 150_000 && TraceLog.cellSince > boardedAt + 3 * 60_000L &&
-                    !recentlyFast && (inFence || dist == null || noLocFor > 60_000L) -> "cell_still"
+                    hmmAllowsStill() && !recentlyFast && (inFence || dist == null || noLocFor > 60_000L) -> "cell_still"
                 // 完全没有位置时才单靠步数
                 window && noLocFor > 3 * 60_000L && stepOn && steps >= 40 -> "steps"
                 // 兜底：过了预计时间 3 分钟；但定位显示离换乘站还远且在动，说明晚点了，最多再等 10 分钟
@@ -1057,9 +1058,14 @@ class CommuteService : Service() {
         // 倒计时只在没有新鲜定位、或定位也说已经不远时才算（实测：离换乘站还有 3.2 公里就按倒计时弹了）
         val tFresh = loc != null && now - loc.time < 120_000 && loc.accuracy < 200
         // 提前量：基站到站时刻准，提前 90 秒（约前一站开出）；只有平均时长时才提前 3 分钟
-        val lead = if (fpArrive > 0) 90_000L else 180_000L
+        // HMM 给出到站时刻时提前 150 秒，列车此时离换乘点较远，距离拦截阈值放宽到 2500 米
+        val hmmEta = fpArrive > 0 && fromMetro && hmmEtaLeg == legIdx - 1
+        val lead = if (fpArrive > 0) (if (hmmEta) MetroEngine.HMM_LEAD_MS else 90_000L) else 180_000L
+        val gateM = if (hmmEta) MetroEngine.HMM_GATE_M else 800.0
         val surfacePrev = prev?.isMetroOnly() == false
-        var timeOk = connecting && expectArrive > 0 && now >= expectArrive - lead && !(tFresh && nearest != null && nearest > 800.0)
+        // HMM 判定下车后换乘提醒尚未发出（进程冻结后恢复）时，2 分钟内仍补发
+        val lateOk = fromMetro && hmmEta && alightAt > 0 && now - alightAt < 120_000L
+        var timeOk = (connecting || lateOk) && expectArrive > 0 && now >= expectArrive - lead && !(tFresh && nearest != null && nearest > gateM)
         // 前一段为地面交通：以地理围栏为准。有新鲜定位时只按距离提醒；
         // 没有新鲜定位时先主动取一次定位，最多等 XFER_HOLD_MS 再按时间兜底，避免定位中断时提前数公里提醒。
         if (surfacePrev && tFresh) timeOk = false
@@ -1068,11 +1074,12 @@ class CommuteService : Service() {
             if (now - xferHoldSince < XFER_HOLD_MS) timeOk = false
         } else if (tFresh) xferHoldSince = 0L
         val fenceM = if (surfacePrev) SURFACE_FENCE_M else 500.0
-        // 卡尔曼只做旁路记录，不参与触发
+        // 卡尔曼：按滤波距离与历史曲线估计的剩余时间不超过 KF_LEAD_MS 即提醒
         val kfRem = if (surfacePrev) kfRemainingMs(now) else null
-        if (legIdx > 0 && boardedAt > 0 && !transferAlerted && ((nearest != null && nearest <= fenceM) || timeOk)) {
+        val kfOk = kfRem != null && kfRem <= MetroEngine.KF_LEAD_MS
+        if (legIdx > 0 && boardedAt > 0 && !transferAlerted && ((nearest != null && nearest <= fenceM) || timeOk || kfOk)) {
             TraceLog.event("transfer_alert", "nearest" to nearest?.toInt(), "byTime" to timeOk, "fp" to (fpArrive > 0),
-                "fence" to fenceM.toInt(), "kfRemShadow" to kfRem?.let { it / 1000 })
+                "fence" to fenceM.toInt(), "hmm" to hmmEta, "kf" to kfOk, "kfRem" to kfRem?.let { it / 1000 })
             transferAlerted = true
             val c = a.option?.candidate
             val at = prev?.candidates?.firstOrNull { it.alightName.isNotEmpty() }?.alightName ?: "换乘站"
@@ -2502,8 +2509,8 @@ class CommuteService : Service() {
     private var hmmDepartLogged = false
 
     /**
-     * 地铁段（站台候车或车上）每个基站采样喂给 HMM。旁路运行：只记录估计（hmm_shadow），
-     * 不改到站时刻、不判下车、不触发提醒；待真实乘车记录证明其优于规则后再考虑启用。
+     * 地铁段（站台候车或车上）每个基站采样喂给 HMM。有沿线模型时，到站时刻改用 HMM 的估计（替代逐基站 E1），
+     * 终点位置概率足够高时据此判定下车；没有沿线模型时不启用，沿用 E1 与规则判定。
      */
     private fun hmmFeed(s: CellSnap, underground: Boolean) {
         val inRide = inMetroRide()
@@ -2524,6 +2531,9 @@ class CommuteService : Service() {
         if (!inRide) return
         val rem = h.remainingMs(s.t) ?: return
         val eta = if (h.atTerminal) h.mapSince else s.t + rem
+        fpEtaAt = eta; hmmEtaLeg = legM
+        if (h.atTerminal && h.pTerminal() >= MetroEngine.HMM_TERM_P && h.observed >= 3 && !riding &&
+            trip.legs.getOrNull(legIdx - 1)?.isMetroOnly() == true && alightAt == 0L) markAlight(h.mapSince, "hmm_term")
         if (hmmLoggedEta == 0L || kotlin.math.abs(eta - hmmLoggedEta) >= 30_000L) {
             hmmLoggedEta = eta
             TraceLog.event("hmm_shadow", "pos" to h.map, "pMap" to "%.2f".format(h.belief()[h.map]), "pT" to "%.2f".format(h.pTerminal()),
@@ -2531,6 +2541,14 @@ class CommuteService : Service() {
         }
     }
     private var hmmLoggedEta = 0L
+    /** 到站时刻最近一次由 HMM 给出的地铁段序号（-1 = 无） */
+    private var hmmEtaLeg = -1
+
+    /** 当前地铁段的 HMM 已启用 */
+    private fun hmmActive(): Boolean = hmm != null && hmmLeg == (if (riding) legIdx else legIdx - 1)
+
+    /** HMM 已有足够观测且终点概率低于 0.5 时，基站长时间不变不视为下车（列车停在区间或站间距较长）。 */
+    private fun hmmAllowsStill(): Boolean { val h = hmm ?: return true; return !hmmActive() || h.observed < 3 || h.pTerminal() >= 0.5 }
 
     /** 常识下限：到站时刻不早于「上车 + 本段典型乘车时长 × MIN_RIDE_FRACTION」，防止任何估计把到站判得离谱地早。 */
     private fun plausibleArrive(leg: Int, eta: Long): Long =
@@ -2685,7 +2703,7 @@ class CommuteService : Service() {
             val e = s.enb?.toLong()
             val maxRem = fpEta.values.maxOrNull() ?: 0L
             // 上车站的基站（含站台等车）等多久不定，不拿来校准；中途重启时第一个基站已在路上，照样用
-            if (underground && e != null && fpSeen.add(e)) fpEta[e]?.takeIf { maxRem - it >= 120_000L }?.let { rem ->
+            if (!hmmActive() && underground && e != null && fpSeen.add(e)) fpEta[e]?.takeIf { maxRem - it >= 120_000L }?.let { rem ->
                 fpEtaAt = s.t + rem
                 TraceLog.event("fp_eta", "enb" to e, "remS" to rem / 1000, "eta" to fpEtaAt)
             }
