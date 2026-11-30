@@ -9,5 +9,5 @@ mkdir -p "$OUT/gen"
 # MetroCells.kt 中与 Android 存储相关的部分不参与回放，只取纯逻辑部分
 sed -n '1,/^\/\*\* 本机存取/p' "$SRC/MetroCells.kt" | sed '$d' | grep -v '^import android\.' > "$OUT/gen/MetroCellsPure.kt"
 "${KOTLINC:-kotlinc}" -nowarn -cp "$JSON_JAR" -d "$OUT/replay.jar" \
-  "$SRC/AccMotion.kt" "$OUT/gen/MetroCellsPure.kt" "$SRC"/engine/*.kt "$ROOT/tools/replay/Replay.kt"
+  "$SRC/AccMotion.kt" "$OUT/gen/MetroCellsPure.kt" "$SRC"/engine/*.kt "$ROOT/tools/replay/Replay.kt" "$ROOT/tools/replay/Score.kt"
 echo "$OUT/replay.jar"
