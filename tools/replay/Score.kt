@@ -188,13 +188,15 @@ fun engineMarks(cfg: Cfg, evs: JSONArray, T: Truth): Marks {
 }
 
 private val ALERTS = setOf("换乘提醒", "到站提醒", "到家提醒")
+/** 提前超过此分钟数的提醒计为过早 */
+private const val EARLY_MIN = 5.0
 
-/** 汇总：样本数、缺失数、绝对误差中位数与 P90；提醒另计提前量中位数与晚到次数 */
+/** 汇总：样本数、缺失数、绝对误差中位数与 P90；提醒另计提前量中位数、晚到次数与过早次数 */
 fun summary(name: String, xs: List<Double?>): JSONObject {
     val v = xs.filterNotNull(); val a = v.map { Math.abs(it) }.sorted(); val s = v.sorted()
     fun q(l: List<Double>, p: Double) = if (l.isEmpty()) null else l[minOf(l.size - 1, (p * l.size).toInt())]
     val o = JSONObject().put("n", v.size).put("missing", xs.size - v.size)
-    if (name in ALERTS) o.put("leadMedian", q(s, 0.5)).put("late", v.count { it < 0 })
+    if (name in ALERTS) o.put("leadMedian", q(s, 0.5)).put("late", v.count { it < 0 }).put("early", v.count { it > EARLY_MIN })
     else o.put("absMedian", q(a, 0.5)).put("absP90", q(a, 0.9))
     return o
 }
@@ -229,7 +231,7 @@ fun main(args: Array<String>) {
         for (k in ph.keys()) {
             fun fmt(o: JSONObject?) = when {
                 o == null -> "—"
-                o.has("late") -> "提前中位 ${o.opt("leadMedian")} 分 · 晚到 ${o.getInt("late")} · 缺 ${o.getInt("missing")} / ${o.getInt("n") + o.getInt("missing")}"
+                o.has("late") -> "提前中位 ${o.opt("leadMedian")} 分 · 晚到 ${o.getInt("late")} · 过早 ${o.getInt("early")} · 缺 ${o.getInt("missing")} / ${o.getInt("n") + o.getInt("missing")}"
                 else -> "误差中位 ${o.opt("absMedian")} 分 · P90 ${o.opt("absP90")} 分 · 缺 ${o.getInt("missing")} / ${o.getInt("n") + o.getInt("missing")}"
             }
             println("  ${k.padEnd(5, '　')} 手机：${fmt(ph.optJSONObject(k))}")
