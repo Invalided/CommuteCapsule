@@ -99,4 +99,48 @@ class LiveGateTest {
         assertNull(g.due(hold))
         assertEquals(LiveGate.Action.POST, g.offer("y", ph("快到了"), now = 2_000L).action)
     }
+
+    // ---- 换乘期间只展开一次 ----
+
+    @Test fun transferKeyMomentAlwaysPops() {
+        val t = TransferPop()
+        assertTrue(t.keyMoment(1))
+        assertTrue(t.keyMoment(1))
+    }
+
+    @Test fun otherAlertsWaitForKeyMomentWhileApproaching() {
+        val t = TransferPop()
+        // 仍在去往换乘站途中：保留展开机会
+        assertFalse(t.allowOther(1, inTransfer = true, approaching = true, keySent = false))
+        assertTrue(t.keyMoment(1))
+        // 快到换乘站提醒发出后：赶不上、快跑、车快到了均不再展开
+        assertFalse(t.allowOther(1, inTransfer = true, approaching = false, keySent = true))
+        assertFalse(t.allowOther(1, inTransfer = true, approaching = false, keySent = false))
+    }
+
+    @Test fun keySentBeforeRestartBlocksOtherPops() {
+        val t = TransferPop()
+        assertFalse(t.allowOther(1, inTransfer = true, approaching = false, keySent = true))
+    }
+
+    @Test fun fallbackPopsOnceWhenKeyMomentMissed() {
+        val t = TransferPop()
+        assertTrue(t.allowOther(1, inTransfer = true, approaching = false, keySent = false))
+        assertFalse(t.allowOther(1, inTransfer = true, approaching = false, keySent = false))
+    }
+
+    @Test fun nextTransferHasItsOwnPop() {
+        val t = TransferPop()
+        t.keyMoment(1)
+        assertFalse(t.allowOther(1, inTransfer = true, approaching = false, keySent = true))
+        assertTrue(t.keyMoment(2))
+        assertTrue(t.allowOther(3, inTransfer = true, approaching = false, keySent = false))
+    }
+
+    @Test fun alertsOutsideTransferAreUnaffected() {
+        val t = TransferPop()
+        t.keyMoment(1)
+        assertTrue(t.allowOther(0, inTransfer = false, approaching = false, keySent = false))
+        assertTrue(t.allowOther(1, inTransfer = false, approaching = false, keySent = true))
+    }
 }

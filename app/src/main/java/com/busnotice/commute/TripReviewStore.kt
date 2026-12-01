@@ -29,10 +29,22 @@ object TripReviewStore {
         val hasTruth: Boolean,
         /** 是否完成当前版本重跑 */
         val rerun: Boolean,
+        /** 各段上车、下车的实测时刻（按行程段顺序）；缺失为 null */
+        val legBoard: List<Long?> = emptyList(),
+        val legAlight: List<Long?> = emptyList(),
+        /** 到达目的地的时刻；未记录时为 null */
+        val endAt: Long? = null,
+        /** 到达公交站的参考时刻（由步数停止与位置静止推算）；未得出时为 null */
+        val busStopAt: Long? = null,
+        /** 记录中是否已有行程结束事件 */
+        val ended: Boolean = true,
     )
 
     /** 进程内缓存：（行程、日期、记录文件长度）→ 结果；记录追加后自动失效 */
     private val cache = java.util.concurrent.ConcurrentHashMap<String, Day>()
+
+    /** 行程结束事件：到达后结束、手动结束、乘车结束后的末段记录结束 */
+    private val END_EVENTS = setOf("finish", "stop", "user_end", "tail_end")
 
     private fun suffix(trip: Trip) = "_${trip.id.take(8)}.jsonl"
 
@@ -88,7 +100,7 @@ object TripReviewStore {
     }.getOrNull()
 
     /** 读取并计算一天的回放（含当前版本重跑）；无记录时返回 null。须在后台线程调用。 */
-    fun load(ctx: Context, trip: Trip, day: String): Day? = compute(ctx, trip, day, cfg(ctx, trip), withRerun = true)
+    fun load(ctx: Context, trip: Trip, day: String, withRerun: Boolean = true): Day? = compute(ctx, trip, day, cfg(ctx, trip), withRerun)
 
     /**
      * 近期汇总用：按日期批量计算，不做重跑（重跑需逐天回看历史，代价较高）。
@@ -111,7 +123,11 @@ object TripReviewStore {
         val startAt = rows.firstOrNull { it.optString("k") == "ev" && it.optString("e") == "start" }?.getLong("t")
         val re = if (withRerun) rerun(ctx, trip, cfg, day, rows) else null
         val nodes = TripReview.nodes(cfg, rows, tr).map { n -> re?.get(n.id)?.let { n.copy(rerunAt = it) } ?: n }
-        return Day(day, startAt, tr?.v?.get("in"), tr?.v?.get("out"), nodes, tr != null, re != null).also { cache[ck] = it }
+        val lt = runCatching { TripReview.legTimes(cfg, rows, tr) }.getOrNull()
+        val ended = rows.any { it.optString("k") == "ev" && it.optString("e") in END_EVENTS }
+        return Day(day, startAt, tr?.v?.get("in"), tr?.v?.get("out"), nodes, tr != null, re != null,
+            legBoard = lt?.board.orEmpty(), legAlight = lt?.alight.orEmpty(), endAt = lt?.end, busStopAt = lt?.busStop, ended = ended,
+        ).also { cache[ck] = it }
     }
 }
 

@@ -245,6 +245,8 @@ class CommuteService : Service() {
     private var manualRun = false
     private var riding = false          // 最后一段已上车，正在去下车站
     private var transferAlerted = false
+    /** 换乘期间只展开一次胶囊，见 [TransferPop] */
+    private val xferPop = TransferPop()
     private var xferWakeLogged = false
     private var xferHoldSince = 0L
     @Volatile private var lastNetCause: NetDiag.Cause? = null
@@ -341,7 +343,7 @@ class CommuteService : Service() {
         placeStart = null; arrived = false; lastPlace = null; placeSince = 0L; startLabel = null; busHitTimes.clear(); tail = false; tailFixes.clear(); startVoted = false
         legIdx = 0; boardedAt = 0L; nearSince = 0L; busAtStopAt = 0L; fastFixes = 0; alertedKey = null; planDone = false; planAlerted = ""; resetWalkCommit(); xferArriveAt = 0L
         maxStops.clear(); maxEta.clear()
-        manualRun = manual; pendingBoardAt = 0L; pendingBoardLoc = null; boardCommitted = false; riding = false; transferAlerted = false; xferWakeLogged = false; xferHoldSince = 0L; arriveAlertedAt = 0L
+        manualRun = manual; pendingBoardAt = 0L; pendingBoardLoc = null; boardCommitted = false; riding = false; transferAlerted = false; xferWakeLogged = false; xferHoldSince = 0L; arriveAlertedAt = 0L; xferPop.reset()
         speeds.clear(); routeHits.clear(); lastGpsFix = null
         hmm = null; hmmLeg = -1; hmmEtaLeg = -1; kf = null; kfLeg = -1; kfLoggedAt = 0L
         resetBusRide(); busRoute = null; busRouteLine = ""
@@ -1048,7 +1050,8 @@ class CommuteService : Service() {
             alertedKey != key && !suppress) {
             alertedKey = key
             LiveNotifier.alert(this, "${a.headline} · ${a.option?.candidate?.label() ?: trip.name}", a.detail,
-                metro = a.option?.candidate?.isMetro() == true)
+                metro = a.option?.candidate?.isMetro() == true,
+                expand = xferPop.allowOther(legIdx, inTransfer = legIdx > 0 && !riding, approaching = connecting, keySent = transferAlerted))
             if (a.mode == Decision.Mode.LEAVE_NOW && a.walkSec > 0 && (leaveAlertAt == 0L || !sameBus)) {
                 leaveAlertAt = now; leaveWalkSec = a.walkSec; walkCommitAt = 0L
             }
@@ -1083,8 +1086,9 @@ class CommuteService : Service() {
             transferAlerted = true
             val c = a.option?.candidate
             val at = prev?.candidates?.firstOrNull { it.alightName.isNotEmpty() }?.alightName ?: "换乘站"
+            // 换乘期间唯一一次展开：快到换乘站时始终展开
             LiveNotifier.alert(this, "快到 $at · ${c?.label() ?: leg.title()} ${a.headline}", a.detail,
-                metro = c?.isMetro() == true, id = 1004)
+                metro = c?.isMetro() == true, id = 1004, expand = xferPop.keyMoment(legIdx))
         }
         // 已在站牌边：车 2 分钟内到，再提醒一次（每班车一次）
         val arrSec = a.arrival?.etaSec ?: -1
@@ -1092,7 +1096,8 @@ class CommuteService : Service() {
         val busKey = "${a.option?.candidate?.label()}|${a.arrival?.busId}"
         if (nearSince > 0 && arrSec in 0..120 && stopAlerted != busKey && a.option?.candidate?.isMetro() != true) {
             stopAlerted = busKey
-            LiveNotifier.alert(this, "${a.option?.candidate?.label()} 快到了", a.detail, id = 1006)
+            LiveNotifier.alert(this, "${a.option?.candidate?.label()} 快到了", a.detail, id = 1006,
+                expand = xferPop.allowOther(legIdx, inTransfer = legIdx > 0 && !riding, approaching = connecting, keySent = transferAlerted))
         }
 
         // 省电：快出发、在站台附近才开高频 GPS
@@ -1257,13 +1262,13 @@ class CommuteService : Service() {
     private fun planTick(plans: List<Decision.Plan>, leg: Leg, a: Decision.Advice, now: Long): Long {
         val p = plans.first()
         val c = leg.candidates.first()
-        val stay = Decision.mins(p.leaveSec)
         val est = if (p.busEstimated) "约" else ""
         val text = "${clock(now, p.leaveSec)} 出发 → ${c.label()} ${clock(now, p.trainSec)} → " +
             "${p.busLabel} $est${clock(now, p.busSec)}" + (if (Decision.mins(p.waitSec) == 0) "（换乘几乎不用等）" else "（换乘等约 ${Decision.mins(p.waitSec)} 分）") +
             (plans.getOrNull(1)?.let { " · 晚一班：${clock(now, it.leaveSec)} 走，赶 ${it.busLabel}" } ?: "")
-        val short = if (p.leaveSec <= 60) "该走了" else "待${stay}分"
-        val title = if (p.leaveSec <= 60) "该出发了 · ${c.stopName}" else "还能待 $stay 分钟"
+        // 标题与短文字不含剩余分钟数：刷新间隔内数字不变，与系统倒计时不一致；剩余时间只由系统倒计时显示
+        val short = if (p.leaveSec <= 60) "该走了" else "${clock(now, p.leaveSec)}出发"
+        val title = if (p.leaveSec <= 60) "该出发了 · ${c.stopName}" else "准备出发 · 去${c.stopName}"
         val v = LiveNotifier.Visual(title, text, short, trip.name,
             countdownTo = now + p.leaveSec * 1000L, metro = true, trackerRes = R.drawable.ic_metro)
         pushLive(v)
@@ -1273,7 +1278,7 @@ class CommuteService : Service() {
         val key = "${p.busLabel}@${(now / 1000 + p.trainSec) / 300}"
         if (p.leaveSec in 0..660 && planAlerted != "$key|10" && planAlerted != "$key|0" && p.leaveSec > 120) {
             planAlerted = "$key|10"
-            LiveNotifier.alert(this, "${Decision.mins(p.leaveSec)} 分钟后出发", text, metro = true)
+            LiveNotifier.alert(this, "准备出发 · 去${c.stopName}", text, metro = true)
         } else if (p.leaveSec <= 120 && planAlerted != "$key|0") {
             planAlerted = "$key|0"; planDone = true
             LiveNotifier.alert(this, "该走了 · 去${c.stopName}", text, metro = true)

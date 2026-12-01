@@ -125,6 +125,30 @@ object TripTruth {
         return LineRef(line, origin, term)
     }
 
+    /**
+     * 到达公交站的参考时刻：[board] 之前最后一段持续步行（累计步数增速不低于每秒 0.8 步）的结束时刻，
+     * 且此后到上车之间的定位（精度 100 米以内）彼此相距不超过 150 米，即人已在站点停留。
+     * 只在 [after] 之后、上车前 20 分钟以内查找；缺少步数记录或条件不满足时返回 null。
+     */
+    fun stopArrive(rows: List<JSONObject>, board: Long, after: Long?): Long? {
+        val lo = maxOf(after ?: 0L, board - 20 * MIN)
+        val steps = rows.filter { it.optString("k") == "step" }.map { it.optLong("ts", it.t()) to it.optLong("n") }
+            .filter { it.first in (lo - 5 * MIN)..board }
+        var end: Long? = null
+        for (i in 1 until steps.size) {
+            val (t0, n0) = steps[i - 1]; val (t1, n1) = steps[i]
+            val dt = (t1 - t0) / 1000.0
+            if (dt <= 0 || dt > 120) continue
+            if ((n1 - n0) / dt >= 0.8 && t1 > lo) end = t1
+        }
+        val t = end ?: return null
+        val fx = rows.filter { it.optString("k") == "loc" && it.optDouble("acc", 9999.0) <= 100 }
+            .filter { it.optLong("ft", it.t()) in t..board }
+        val a = fx.firstOrNull()
+        if (a != null && fx.any { Dist.m(it.getDouble("lat"), it.getDouble("lng"), a.getDouble("lat"), a.getDouble("lng")) > 150 }) return null
+        return t
+    }
+
     /** 一天一条行程的参考答案；无地铁段或当天无地下时段时返回 null。[rows] 须按时间排序。 */
     fun of(cfg: TruthCfg, rows: List<JSONObject>): Truth? {
         val mi = cfg.legs.indexOfFirst { it.metro }; if (mi < 0) return null
@@ -211,22 +235,99 @@ object TripReview {
             ReviewNode("bus_board", "上车", false, board(0), null),
             ReviewNode("home_alert", "到达提醒", true, first("arrive_alert")?.getLong("t"), null),
         )
+        val train = ReviewNode(TRAIN_ARR, "列车到站", true, trainPredicted(es, board(mi) ?: v["dep"], tin), null)
         return if (mi > 0) {
             val al = es.firstOrNull { it.optString("e") == "alert" && it.optString("title").startsWith("快到") &&
                 (tin == null || it.getLong("t") > tin) && !it.optString("title").contains('·') }
             listOf(
                 ReviewNode("bus_board", "公交上车", false, board(0), v["bus_board"]),
                 ReviewNode("xfer_alert", "换乘提醒", true, first("transfer_alert")?.getLong("t"), v["xfer_arr"]),
+                train,
                 ReviewNode("metro_board", "地铁上车", false, board(1), v["dep"]),
                 ReviewNode("arrive_alert", "到站提醒", true, al?.getLong("t"), v["arr"]),
             )
         } else listOf(
+            train,
             ReviewNode("metro_board", "地铁上车", false, board(0), v["dep"]),
             ReviewNode("xfer_alert", "换乘提醒", true, first("transfer_alert")?.getLong("t"), v["arr"]),
             ReviewNode("alight", "下车判定", false, first("alight_detect")?.optLong("at"), v["arr"]),
             ReviewNode("bus_board", "公交上车", false, board(1), v["bus_board"]),
             ReviewNode("home_alert", "到家提醒", true, first("arrive_alert")?.getLong("t"), v["home_near"]),
         )
+    }
+
+    /** 列车到站节点的编号：预测类，反馈选项为早了、准确、晚了 */
+    const val TRAIN_ARR = "train_arr"
+
+    private val ETA_SHORT = Regex("^约?\\d+分$")
+
+    /**
+     * App 当时预测的列车到站时刻：胶囊短文字由「约N分」或「N分」变为「进站」的时刻。
+     * 取地铁上车前 30 分钟内的最后一次变化；没有上车时刻时取进站之后的第一次变化。
+     */
+    private fun trainPredicted(es: List<JSONObject>, board: Long?, tin: Long?): Long? {
+        val hits = ArrayList<Long>()
+        var prev = ""
+        for (e in es) {
+            if (e.optString("e") != "live") continue
+            val s = e.optString("short")
+            if (s == "进站" && ETA_SHORT.matches(prev)) hits += e.getLong("t")
+            prev = s
+        }
+        if (board != null) return hits.lastOrNull { it in (board - 30 * MIN)..(board + 2 * MIN) }
+        return hits.firstOrNull { tin == null || it >= tin }
+    }
+
+    /** 各段上车、下车时刻与到达时刻，用于按实测时长绘制路线条；缺失的时刻为 null，不做推算 */
+    data class LegTimes(val board: List<Long?>, val alight: List<Long?>, val end: Long?, val busStop: Long?)
+
+    /**
+     * 由当天记录得出各段实测时刻：
+     *   地铁段上车取参考的列车开出时刻，其次为手机判定；下车取参考的到站时刻，其次为下车判定；
+     *   与地铁段相邻的公交段上车取参考的公交上车时刻，其次为手机判定；下车取下车判定；
+     *   最后一段的下车时刻缺失时，取按位置判定的乘车结束时刻；
+     *   到达取参考的到家时刻，其次为进入家或公司的判定时刻。
+     * 时刻须依次递增，不满足的时刻视为缺失。
+     */
+    fun legTimes(cfg: TruthCfg, rows: List<JSONObject>, tr: Truth?): LegTimes {
+        val v: Map<String, Long?> = tr?.v ?: emptyMap()
+        val ev = rows.filter { it.optString("k") == "ev" }
+        val start = ev.firstOrNull { it.optString("e") == "start" }?.getLong("t") ?: 0L
+        val es = ev.filter { it.getLong("t") >= start }
+        fun phoneBoard(i: Int) = es.firstOrNull { it.optString("e") == "boarded" && it.optInt("leg", -1) == i }
+            ?.let { it.optLong("at").takeIf { a -> a > 0 } ?: it.getLong("t") }
+        fun phoneAlight(i: Int) = es.firstOrNull { it.optString("e") == "alight_detect" && it.optInt("leg", -1) == i }
+            ?.optLong("at")?.takeIf { it > 0 }
+        val n = cfg.legs.size
+        val mi = cfg.legs.indexOfFirst { it.metro }
+        val busRef = when { mi > 0 -> mi - 1; mi == 0 && n > 1 -> 1; else -> -1 }
+        val board = (0 until n).map { i ->
+            when (i) {
+                mi -> v["dep"] ?: phoneBoard(i)
+                busRef -> v["bus_board"] ?: phoneBoard(i)
+                else -> phoneBoard(i)
+            }
+        }.toMutableList()
+        val alight = (0 until n).map { i -> if (i == mi) v["arr"] ?: phoneAlight(i) else phoneAlight(i) }.toMutableList()
+        if (n > 0 && alight[n - 1] == null) {
+            val b = board[n - 1]
+            alight[n - 1] = es.firstOrNull { it.optString("e") == "ride_end" && it.optString("by") == "loc" && (b == null || it.getLong("t") > b) }
+                ?.getLong("t")
+        }
+        val lastBoard = board.lastOrNull { it != null } ?: start
+        var end = v["home_near"] ?: es.firstOrNull { it.optString("e") == "place_arrive" && it.getLong("t") > lastBoard }?.getLong("t")
+        // 时刻须依次递增：出门 → 各段上车、下车 → 到达
+        var last = start
+        for (i in 0 until n) {
+            board[i]?.let { if (it < last) board[i] = null else last = it }
+            alight[i]?.let { if (it <= last) alight[i] = null else last = it }
+        }
+        if (end != null && end <= last) end = null
+        val busStop = if (busRef >= 0) board[busRef]?.let { b ->
+            val prev = (0 until busRef).flatMap { listOf(board[it], alight[it]) }.lastOrNull { it != null } ?: start.takeIf { it > 0 }
+            TripTruth.stopArrive(rows, b, prev)
+        } else null
+        return LegTimes(board, alight, end, busStop)
     }
 
     /** 重跑引擎覆盖的节点：节点编号 → 判定时刻（地铁上车、换乘提醒、下车判定） */

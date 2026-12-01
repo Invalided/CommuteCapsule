@@ -236,13 +236,15 @@ object LiveNotifier {
     /**
      * [visual] 为本轮新算出的胶囊内容：展开的卡片用它的短文字和进度，标题、正文替换为提醒内容。
      * 不传时沿用最近一次常规刷新的内容。
+     * [expand] 为 false 时不展开胶囊，横幅通知静默更新文字（不弹出、不响铃），仍由 App 震动一次；
+     * 用于换乘期间展开次数受限的场合，见 [TransferPop]。
      */
     fun alert(ctx: Context, title: String, text: String, metro: Boolean = false, id: Int = ALERT_ID, locSettings: Boolean = false,
-              visual: Visual? = null) {
+              visual: Visual? = null, expand: Boolean = true) {
         if (visual != null) lastVisual = visual
         unhide(ctx)
-        val popped = pop(ctx, title, text)
-        TraceLog.event("alert", "title" to title, "text" to text, "pop" to popped)
+        val popped = expand && pop(ctx, title, text, metro)
+        TraceLog.event("alert", "title" to title, "text" to text, "pop" to popped, "expand" to expand)
         val n = NotificationCompat.Builder(ctx, CHANNEL_ALERT)
             .setSmallIcon(if (metro) R.drawable.ic_metro else R.drawable.ic_bus)
             .setColor(if (metro) GREEN else BLUE)
@@ -254,7 +256,7 @@ object LiveNotifier {
             .setTimeoutAfter(2 * 60_000L)
             .setContentIntent(if (locSettings) locationSettings(ctx) else openApp(ctx))
             // 已经用流体云卡片提醒过了：通知栏这条只留底，不再响/震第二次
-            .setSilent(popped)
+            .setSilent(popped || !expand)
             .build()
         try {
             NotificationManagerCompat.from(ctx).notify(id, n)
@@ -267,8 +269,10 @@ object LiveNotifier {
      * ColorOS 对会提醒的实时通知直接弹出展开的卡片，不用下拉通知栏。下一次常规刷新（POP_HOLD_MS 之后）回到小胶囊。
      */
     @Synchronized
-    private fun pop(ctx: Context, title: String, text: String): Boolean {
-        val v = lastVisual ?: return false
+    private fun pop(ctx: Context, title: String, text: String, metro: Boolean): Boolean {
+        // 尚无常规刷新的内容时（服务刚恢复等）以提醒内容构造胶囊，保证此次展开照常发生
+        val v = lastVisual ?: Visual(title, text, title.substringBefore(' ').take(6), metro = metro,
+            trackerRes = if (metro) R.drawable.ic_metro else R.drawable.ic_bus)
         if (!NotificationManagerCompat.from(ctx).areNotificationsEnabled()) return false
         val shown = v.copy(title = title, text = text, urgent = true)
         val n = build(ctx, shown, CHANNEL_POP)

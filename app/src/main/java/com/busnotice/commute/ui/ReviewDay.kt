@@ -23,6 +23,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -32,6 +35,7 @@ import com.busnotice.commute.Candidate
 import com.busnotice.commute.Trip
 import com.busnotice.commute.TripReviewStore
 import com.busnotice.commute.engine.ReviewNode
+import com.busnotice.commute.engine.TripReview
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -40,6 +44,8 @@ import java.time.ZoneId
 private val BusBlue = Color(0xFF3B7BE0)
 
 private val WEEK = listOf("周一", "周二", "周三", "周四", "周五", "周六", "周日")
+
+internal fun weekdayOf(day: String): String = WEEK[LocalDate.parse(day).dayOfWeek.value - 1]
 
 internal fun dayTitle(day: String): String {
     val d = LocalDate.parse(day)
@@ -55,6 +61,7 @@ private fun resultText(n: ReviewNode, rerun: Boolean): String {
     val at = if (rerun) n.rerunAt else n.phoneAt
     if (at == null) return if (n.alert) "未触发" else "未判定"
     val d = (if (rerun) n.rerunDeltaMin else n.deltaMin)
+    if (n.id == TripReview.TRAIN_ARR) return "App 预测进站" + if (d == null) " · 无参考" else ""
     if (n.alert) return when {
         d == null -> "已提醒 · 无参考"
         d < 0 -> "晚到 ${fmtMin(-d)} 分"
@@ -72,21 +79,39 @@ private fun resultText(n: ReviewNode, rerun: Boolean): String {
 /** 时间轴的一项：节点或仅有参考时刻的端点 */
 private class Entry(val at: Long?, val title: String, val node: ReviewNode?, val note: String? = null)
 
-/** 当天页的全部内容（标题、路线条、时间轴、说明），供行程回放页与截图测试共用 */
+/** 时长文字：不足 60 分钟为「N 分」，否则为「H 小时 M 分」 */
+internal fun durationText(ms: Long): String {
+    val m = Math.round(ms / 60_000.0).toInt().coerceAtLeast(0)
+    return when {
+        m < 60 -> "$m 分"
+        m % 60 == 0 -> "${m / 60} 小时"
+        else -> "${m / 60} 小时 ${m % 60} 分"
+    }
+}
+
+/**
+ * 当天页的全部内容（顶部日期与行程、路线条、时间轴、说明），供行程回放页与截图测试共用。
+ * [tripsOnDay] 为当天有记录的行程，按出发时刻排序；[live] 为行程进行中，此时只显示已发生的节点。
+ */
 internal fun LazyListScope.reviewDayItems(
     trip: Trip,
     r: TripReviewStore.Day,
+    tripsOnDay: List<Trip>,
+    onPickTrip: (Trip) -> Unit,
     feedbackOf: (String) -> String?,
     onFeedback: (String, String?) -> Unit,
     expanded: String?,
     onExpand: (String?) -> Unit,
     onPickDay: (() -> Unit)?,
+    live: Boolean = false,
+    now: Long = System.currentTimeMillis(),
 ) {
-    item { DayHeader(trip, r.day, onPickDay) }
-    if (trip.legs.isNotEmpty()) item { RouteBar(trip) }
-    item { Timeline(r, feedbackOf, onFeedback, expanded, onExpand) }
+    item { DayHeader(trip, r.day, tripsOnDay, onPickTrip, onPickDay) }
+    if (trip.legs.isNotEmpty()) item { RouteBar(trip, r, live, now) }
+    item { Timeline(r, live, feedbackOf, onFeedback, expanded, onExpand) }
     item {
         ReviewHint(
+            (if (live) "行程进行中，页面每 30 秒刷新一次，尚未发生的节点暂不显示。" else "") +
             (if (r.hasTruth) "左侧时刻：判定类为参考时刻，提醒类为提醒发出时刻。参考时刻由原始定位与基站记录推算，仅供对照，可能存在偏差。"
             else "当天未识别出地下时段，暂无参考时刻。") +
                 "点按节点可查看详情、当前版本的重跑结果，并逐项反馈；反馈仅用于评估判定准确度，不会修改行程设置。"
@@ -94,65 +119,127 @@ internal fun LazyListScope.reviewDayItems(
     }
 }
 
+/** 顶部一行：左侧日期（点按选择日期），右侧为当天有记录的行程 */
 @Composable
-private fun DayHeader(trip: Trip, day: String, onPick: (() -> Unit)?) {
+private fun DayHeader(trip: Trip, day: String, tripsOnDay: List<Trip>, onPickTrip: (Trip) -> Unit, onPick: (() -> Unit)?) {
     val dark = isSystemInDarkTheme()
-    Column(Modifier.fillMaxWidth().let { if (onPick != null) it.clickable(onClick = onPick) else it }.padding(horizontal = 4.dp, vertical = 2.dp)) {
-        Text("${trip.name} · ${dayTitle(day)}" + if (onPick != null) "  ▾" else "", fontSize = 18.sp, fontWeight = FontWeight.Bold)
-        val route = trip.legs.joinToString(" → ") { it.title() }
-        if (route.isNotEmpty()) {
-            Spacer(Modifier.height(4.dp))
-            Text(route, fontSize = 14.sp, color = Fuse.dim(dark), maxLines = 1, overflow = TextOverflow.Ellipsis)
+    Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(
+            Modifier.clip(CircleShape).background(Color.White.copy(alpha = if (dark) 0.08f else 0.5f))
+                .border(1.dp, Fuse.hairline(dark), CircleShape)
+                .let { if (onPick != null) it.clickable(onClick = onPick) else it }
+                .padding(horizontal = 14.dp, vertical = 7.dp),
+        ) {
+            Text(dayTitle(day), fontSize = 17.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+        }
+        Spacer(Modifier.weight(1f).width(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            (tripsOnDay.ifEmpty { listOf(trip) }).forEach { t ->
+                GlassChip(selected = t.id == trip.id, onClick = { if (t.id != trip.id) onPickTrip(t) }, label = t.name)
+            }
         }
     }
 }
 
+/** 路线条的一段：[ride] 为所含乘车段的序号（-1 为步行与等车）；[merged] 为缺少边界时刻而合并了相邻步行或等车 */
+private class Seg(val ms: Long, val ride: Int, val merged: Boolean)
+
+/** 由实测时刻切分路线条；可用时刻不足两个时返回空表 */
+private fun segments(r: TripReviewStore.Day, legs: Int): List<Seg> {
+    // 依次为：出门、各段上车与下车、到达；下标 1 + 2i 为第 i 段上车，2 + 2i 为第 i 段下车
+    val pts = ArrayList<Long?>()
+    pts += r.startAt
+    for (i in 0 until legs) { pts += r.legBoard.getOrNull(i); pts += r.legAlight.getOrNull(i) }
+    pts += r.endAt
+    val known = pts.indices.filter { pts[it] != null }
+    if (known.size < 2) return emptyList()
+    return known.zipWithNext().map { (a, b) ->
+        val rides = (0 until legs).filter { i -> a <= 1 + 2 * i && b >= 2 + 2 * i }
+        val exact = rides.size == 1 && a == 1 + 2 * rides[0] && b == 2 + 2 * rides[0]
+        val ride = rides.firstOrNull() ?: -1
+        Seg(pts[b]!! - pts[a]!!, ride, ride >= 0 && !exact)
+    }
+}
+
 @Composable
-private fun RouteBar(trip: Trip) {
+private fun RouteBar(trip: Trip, r: TripReviewStore.Day, live: Boolean, now: Long) {
     val dark = isSystemInDarkTheme()
     val legs = trip.legs
-    val weights = legs.map { it.rideMin.coerceAtLeast(3).toFloat() }
     fun color(i: Int) = when {
+        i < 0 -> Fuse.dim(dark).copy(alpha = 0.32f)
         legs[i].isMetroOnly() -> Fuse.MetroRed
         legs[i].candidates.all { it.type == Candidate.Type.SHUTTLE } -> Fuse.Shuttle
         else -> BusBlue
     }
+    val segs = segments(r, legs.size)
+    val start = r.startAt
     GlassCard(padding = 16.dp) {
-        Text("路线（按计划乘车时长示意）", fontSize = 13.sp, color = Fuse.dim(dark))
+        val (head, sub) = when {
+            live && start != null -> "进行中 · 已 ${durationText(now - start)}" to "${hm(start)} 出门"
+            start != null && r.endAt != null -> "全程 ${durationText(r.endAt - start)}" to "${hm(start)} 出门 · ${hm(r.endAt)} 到达"
+            else -> "全程时长未知" to "未记录" + (if (start == null) "出门" else "到达") + "时刻"
+        }
+        Row(verticalAlignment = Alignment.Bottom) {
+            Text(head, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.width(8.dp))
+            Text(sub, fontSize = 13.sp, color = Fuse.dim(dark), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
         Spacer(Modifier.height(12.dp))
-        Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp)) {
-            legs.forEachIndexed { i, l ->
-                Text("${l.title()} · 约 ${l.rideMin} 分", fontSize = 12.sp, color = Fuse.dim(dark), maxLines = 1,
-                    overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(weights[i]).padding(horizontal = 6.dp),
-                    textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+        if (segs.isEmpty()) {
+            Row(Modifier.fillMaxWidth()) {
+                legs.forEachIndexed { i, l ->
+                    Column(Modifier.weight(1f).padding(horizontal = 1.dp)) {
+                        Text(l.title(), fontSize = 12.sp, color = Fuse.dim(dark), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Spacer(Modifier.height(4.dp))
+                        Box(Modifier.fillMaxWidth().height(6.dp).background(color(i), RoundedCornerShape(3.dp)))
+                    }
+                }
             }
+            Spacer(Modifier.height(8.dp))
+            Text("当天记录不足，未能得出各段时长。", fontSize = 12.sp, color = Fuse.dim(dark))
+            return@GlassCard
         }
-        Spacer(Modifier.height(6.dp))
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            legs.forEachIndexed { i, _ ->
-                Stop(dark)
-                Box(Modifier.weight(weights[i]).height(5.dp).background(color(i)))
-            }
-            Stop(dark)
-        }
-        Spacer(Modifier.height(6.dp))
+        val total = segs.sumOf { it.ms }.coerceAtLeast(1L)
+        // 宽度按实测时长；过短的段保留最小宽度以便辨认
+        val weights = segs.map { maxOf(it.ms.toFloat() / total, 0.09f) }
+        val narrow = segs.map { it.ms.toFloat() / total < 0.13f }
         Row(Modifier.fillMaxWidth()) {
-            legs.forEachIndexed { i, _ ->
-                Box(Modifier.weight(weights[i])) { Text(if (i == 0) "出发" else "换乘", fontSize = 13.sp) }
+            segs.forEachIndexed { i, sg ->
+                Text(if (sg.ride >= 0 && !narrow[i]) legs[sg.ride].title() else "", fontSize = 12.sp, color = Fuse.dim(dark),
+                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(weights[i]).padding(horizontal = 2.dp),
+                    textAlign = TextAlign.Center)
             }
-            Text("到达", fontSize = 13.sp)
         }
+        Spacer(Modifier.height(4.dp))
+        Row(Modifier.fillMaxWidth()) {
+            segs.forEachIndexed { i, sg ->
+                Box(Modifier.weight(weights[i]).padding(horizontal = 1.dp).height(if (sg.ride >= 0) 8.dp else 6.dp)
+                    .background(color(sg.ride), RoundedCornerShape(4.dp)))
+            }
+        }
+        Spacer(Modifier.height(4.dp))
+        Row(Modifier.fillMaxWidth()) {
+            segs.forEachIndexed { i, sg ->
+                val m = Math.round(sg.ms / 60_000.0)
+                val num = if (m == 0L) "<1" else m.toString()
+                val text = (if (narrow[i]) num else "$num 分") + if (sg.merged) "*" else ""
+                Text(text, fontSize = 12.sp, fontWeight = if (sg.ride >= 0) FontWeight.Bold else FontWeight.Normal,
+                    color = if (sg.ride >= 0) Fuse.ink(dark) else Fuse.dim(dark), style = TnumStyle,
+                    maxLines = 1, overflow = TextOverflow.Clip, softWrap = false,
+                    modifier = Modifier.weight(weights[i]), textAlign = TextAlign.Center)
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        Text("彩色为乘车，灰色为步行与等车，数字为实测分钟数" +
+            (if (segs.any { it.merged }) "；* 表示该段缺少上车或下车时刻，含相邻的步行与等车" else "") + "。",
+            fontSize = 12.sp, color = Fuse.dim(dark))
     }
-}
-
-@Composable
-private fun Stop(dark: Boolean) {
-    Box(Modifier.size(18.dp).background(Fuse.surface(dark), CircleShape).border(3.dp, Fuse.ink(dark), CircleShape))
 }
 
 @Composable
 private fun Timeline(
     r: TripReviewStore.Day,
+    live: Boolean,
     feedbackOf: (String) -> String?,
     onFeedback: (String, String?) -> Unit,
     expanded: String?,
@@ -161,23 +248,29 @@ private fun Timeline(
     val dark = isSystemInDarkTheme()
     val entries = buildList {
         add(Entry(r.startAt, "出门", null, "胶囊启动"))
-        if (r.inAt != null) add(Entry(r.inAt, "进站", null, "参考时刻"))
-        r.nodes.forEach { n -> add(Entry(if (n.alert) n.phoneAt ?: n.truthAt else n.truthAt ?: n.phoneAt, n.label, n)) }
-        if (r.outAt != null) add(Entry(r.outAt, "出站", null, "参考时刻"))
+        if (r.busStopAt != null) add(Entry(r.busStopAt, "到公交站", null, "参考时刻 · 由步数与位置推算"))
+        if (r.inAt != null) add(Entry(r.inAt, "进地铁站", null, "参考时刻"))
+        // 进行中：尚未发生的节点不显示
+        r.nodes.filter { !live || it.phoneAt != null || it.truthAt != null }
+            .forEach { n -> add(Entry(if (n.alert) n.phoneAt ?: n.truthAt else n.truthAt ?: n.phoneAt, n.label, n)) }
+        if (r.outAt != null) add(Entry(r.outAt, "出地铁站", null, "参考时刻"))
+        if (r.endAt != null) add(Entry(r.endAt, "到达", null, "到达目的地"))
     }.sortedWith(compareBy(nullsLast()) { it.at })
+    // 时刻列宽度随系统字号放大，避免大字号下时刻折行
+    val timeW = 54.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
     GlassCard(padding = 16.dp) {
         entries.forEachIndexed { i, e ->
             val n = e.node
             val lv = n?.let { level(it) } ?: Level.NONE
             val fb = n?.let { feedbackOf(it.id) }
-            val fbLabel = fb?.let { v -> n.let { options(it.alert).firstOrNull { o -> o.first == v }?.second } }
+            val fbLabel = fb?.let { v -> n.let { options(it).firstOrNull { o -> o.first == v }?.second } }
             val open = n != null && expanded == n.id
             Row(
                 Modifier.fillMaxWidth().height(IntrinsicSize.Min)
                     .let { if (n != null) it.clickable { onExpand(if (open) null else n.id) } else it },
             ) {
-                Text(hm(e.at), fontSize = 15.sp, fontWeight = FontWeight.Bold, style = TnumStyle,
-                    modifier = Modifier.width(54.dp).padding(top = 3.dp))
+                Text(hm(e.at), fontSize = 15.sp, fontWeight = FontWeight.Bold, style = TnumStyle, maxLines = 1, softWrap = false,
+                    modifier = Modifier.width(timeW).padding(top = 3.dp))
                 Column(Modifier.width(24.dp).fillMaxHeight(), horizontalAlignment = Alignment.CenterHorizontally) {
                     Box(Modifier.width(2.dp).height(6.dp).background(if (i == 0) Color.Transparent else Fuse.hairline(dark).copy(alpha = 0.25f)))
                     Box(Modifier.size(14.dp).background(levelColor(lv, dark), CircleShape))
@@ -216,24 +309,29 @@ private fun Detail(r: TripReviewStore.Day, n: ReviewNode, fb: String?, dark: Boo
                 color = if (same || lv == Level.NONE) Fuse.dim(dark) else levelColor(lv, dark))
         }
         Spacer(Modifier.height(8.dp))
-        // 时间轴行按内容的固有高度绘制竖线，折行布局的固有高度不可靠，故用紧凑选项保持单行
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            options(n.alert).forEach { (v, label) ->
+        // 三个选项等分宽度，文字过长时折为两行；行高取三者最大值，保证任何字号下文字完整
+        Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            options(n).forEach { (v, label) ->
                 // 再次点选已选项即撤回反馈
-                SmallChip(selected = fb == v, label = label, dark = dark) { onFeedback(if (fb == v) null else v) }
+                SmallChip(selected = fb == v, label = label, dark = dark, modifier = Modifier.weight(1f).fillMaxHeight()) {
+                    onFeedback(if (fb == v) null else v)
+                }
             }
         }
     }
 }
 
 @Composable
-private fun SmallChip(selected: Boolean, label: String, dark: Boolean, onClick: () -> Unit) {
+private fun SmallChip(selected: Boolean, label: String, dark: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val bg = if (selected) Fuse.accent(dark) else Color.White.copy(alpha = if (dark) 0.08f else 0.6f)
+    val shape = RoundedCornerShape(16.dp)
     Box(
-        Modifier.background(bg, CircleShape).border(1.dp, if (selected) Color.Transparent else Fuse.hairline(dark), CircleShape)
-            .clickable(onClick = onClick).padding(horizontal = 11.dp, vertical = 6.dp),
+        modifier.clip(shape).background(bg).border(1.dp, if (selected) Color.Transparent else Fuse.hairline(dark), shape)
+            .clickable(onClick = onClick).padding(horizontal = 4.dp, vertical = 6.dp),
+        contentAlignment = Alignment.Center,
     ) {
-        Text(label, fontSize = 13.sp, maxLines = 1, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+        Text(label, fontSize = 13.sp, maxLines = 2, textAlign = TextAlign.Center, lineHeight = 16.sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
             color = if (selected) Fuse.onAccent(dark) else Fuse.ink(dark))
     }
 }

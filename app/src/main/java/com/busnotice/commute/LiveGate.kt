@@ -89,3 +89,36 @@ class LiveGate<T>(private val holdMs: Long) {
         fun phaseOf(short: String): String = short.replace(DIGITS, "#")
     }
 }
+
+/**
+ * 换乘期间展开胶囊的次数控制（纯逻辑，便于单元测试）。
+ *
+ * 部分系统对同一条实时通知的连续展开请求限流，短时间内多次展开会全部失效。规则：
+ * - 换乘期间（[legIdx] 段尚未上车）只展开一次；最关键的「快到换乘站」提醒由 [keyMoment] 发出，始终展开；
+ * - 「快到换乘站」提醒发出前，其他提醒不展开，为其保留展开机会；
+ * - 「快到换乘站」提醒发出后，其他提醒（赶不上、快跑、车快到了等）只更新内容，不再展开；
+ * - 换乘提醒未能发出且已不在去往换乘站途中（如已下车）时，第一条其他提醒可以展开；
+ * - 不在换乘期间的提醒不受限制。
+ */
+class TransferPop {
+    private var spentLeg = -1
+
+    /** 「快到换乘站」提醒：始终展开，并记为该次换乘已展开 */
+    fun keyMoment(legIdx: Int): Boolean {
+        spentLeg = legIdx
+        return true
+    }
+
+    /**
+     * 其他提醒是否展开。[inTransfer]：正处于第 [legIdx] 段的换乘期间；[approaching]：仍在去往换乘站途中；
+     * [keySent]：本次换乘的「快到换乘站」提醒已发出（含服务重启前发出的）。
+     */
+    fun allowOther(legIdx: Int, inTransfer: Boolean, approaching: Boolean, keySent: Boolean): Boolean {
+        if (!inTransfer) return true
+        if (spentLeg == legIdx || keySent || approaching) return false
+        spentLeg = legIdx
+        return true
+    }
+
+    fun reset() { spentLeg = -1 }
+}
