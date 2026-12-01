@@ -33,7 +33,7 @@ fun loadScoreCfg(f: File): List<TruthCfg> {
         val legs = o.getJSONArray("legs").let { l -> (0 until l.length()).map { j ->
             val x = l.getJSONObject(j); TruthLeg(x.getBoolean("metro"), p(x.optJSONObject("board")), p(x.optJSONObject("alight")))
         } }
-        val line = ints(t.optJSONArray("lineEnbs")).takeIf { it.size == 2 }?.let { it[0]..it[1] }
+        val line = ints(t.optJSONArray("lineEnbs")).takeIf { it.size == 2 }?.let { (it[0]..it[1]).toSet() }
         val tacs = ints(o.getJSONArray("metroTacs")).toSet()
         TruthCfg(o.getString("key"), o.optString("name", o.getString("key")), o.getInt("fromHour"), o.getInt("toHour"), legs,
             { it in tacs }, line, ints(t.optJSONArray("originEnbs")).toSet(), ints(t.optJSONArray("termEnbs")), p(t.optJSONObject("arrivePoint")), TZ)
@@ -74,7 +74,18 @@ fun summary(name: String, xs: List<Double?>): JSONObject {
 }
 
 fun main(args: Array<String>) {
-    val dir = File(args[0]); val cfgs = loadScoreCfg(File(args[1])); val eng = JSONObject(File(args[2]).readText()); val outF = File(args[3])
+    val dir = File(args[0])
+    // 第 5 个参数为 auto 时，本线、起点站与终点站基站改由历史乘车自动学习（与 App 内行程回放一致），用于核对自动学习的结果
+    val auto = args.getOrNull(4) == "auto"
+    val cfgs = loadScoreCfg(File(args[1])).map { c ->
+        if (!auto) return@map c
+        val rides = dir.listFiles { f -> f.name.endsWith("_${c.key}.jsonl") }!!.sortedBy { it.name }
+            .mapNotNull { com.busnotice.commute.MetroEta.traceRide(it.readLines()) { t -> t != null && c.isMetroTac(t) } }
+        val ref = TripTruth.learnLine(rides)
+        System.err.println("${c.name} 自动学习：${ref?.let { "本线 ${it.lineEnbs.size} 个，起点 ${it.originEnbs.sorted()}，终点 ${it.termEnbs}" } ?: "不足"}")
+        c.copy(lineEnbs = ref?.lineEnbs, originEnbs = ref?.originEnbs.orEmpty(), termEnbs = ref?.termEnbs.orEmpty())
+    }
+    val eng = JSONObject(File(args[2]).readText()); val outF = File(args[3])
     val days = JSONArray(); val sum = JSONObject()
     for (cfg in cfgs) {
         val engTrip = eng.optJSONObject(cfg.key) ?: JSONObject()

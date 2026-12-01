@@ -42,11 +42,18 @@ object TripReviewStore {
             val alight = l.candidates.firstNotNullOfOrNull { point(it.alightLat, it.alightLng) }
             TruthLeg(l.isMetroOnly(), board, alight)
         }
+        // 本线、起点站与终点站基站由该地铁段的历次乘车学习，用于推断列车开出与到站的参考时刻
+        val mi = trip.legs.indexOfFirst { it.isMetroOnly() }
+        val ref = if (mi < 0) null else runCatching {
+            val single = trip.legs.count { it.isMetroOnly() } == 1
+            TripTruth.learnLine(MetroCells.rides(ctx, trip.id.take(8) + ":" + mi, if (single) ({ t: Int? -> learner.isMetroTac(t) }) else null))
+        }.getOrNull()
         val from = ((trip.startMinute - trip.warmupMin).coerceAtLeast(0)) / 60
         val to = (trip.endMinute / 60 + 3).coerceAtMost(24)
         return TruthCfg(
             key = trip.id.take(8), name = trip.name, fromHour = from, toHour = to, legs = legs,
             isMetroTac = { learner.isMetroTac(it) }, arrivePoint = legs.lastOrNull()?.alight,
+            lineEnbs = ref?.lineEnbs, originEnbs = ref?.originEnbs.orEmpty(), termEnbs = ref?.termEnbs.orEmpty(),
         )
     }
 

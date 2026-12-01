@@ -23,12 +23,16 @@ data class TruthCfg(
     val toHour: Int,
     val legs: List<TruthLeg>,
     val isMetroTac: (Int) -> Boolean,
-    val lineEnbs: IntRange? = null,
+    /** 本线地下基站（eNB）；为 null 时不按基站推断开出与到站 */
+    val lineEnbs: Set<Int>? = null,
     val originEnbs: Set<Int> = emptySet(),
     val termEnbs: List<Int> = emptyList(),
     val arrivePoint: Point? = null,
     val zone: ZoneId = ZoneId.systemDefault(),
 )
+
+/** 由历次乘车的地下基站序列学到的本线基站、起点站与终点站基站 */
+data class LineRef(val lineEnbs: Set<Int>, val originEnbs: Set<Int>, val termEnbs: List<Int>)
 
 class Truth(val v: MutableMap<String, Long?> = HashMap(), val src: MutableMap<String, String> = HashMap())
 
@@ -98,6 +102,26 @@ object TripTruth {
             if (ft in (after + 1) until before && acc <= 1000 && d - acc > gap) return (ft - d / 9 * 1000).toLong()
         }
         return null
+    }
+
+    /**
+     * 从历次乘车的地下基站序列（每趟按时间、每个基站首次出现）学习本线参照：
+     * 本线基站为至少 30% 的乘车中出现的基站；起点站为常出现在前两个位置的基站；
+     * 终点站为常出现在最后两个位置的基站，按作为最后一个基站的次数排序。乘车不足 3 趟时返回 null。
+     */
+    fun learnLine(rides: List<List<Pair<Long, Long>>>): LineRef? {
+        val ok = rides.filter { it.size >= 3 }
+        if (ok.size < 3) return null
+        val need = maxOf(2, (ok.size * 3 + 9) / 10)
+        fun freq(sel: (List<Pair<Long, Long>>) -> List<Pair<Long, Long>>) =
+            ok.flatMap { r -> sel(r).map { it.first }.distinct() }.groupingBy { it }.eachCount()
+        val line = freq { it }.filterValues { it >= need }.keys.map { it.toInt() }.toSet()
+        val origin = freq { it.take(2) }.filterValues { it >= need }.keys.map { it.toInt() }.toSet()
+        val lastN = ok.groupingBy { it.last().first.toInt() }.eachCount()
+        val term = freq { it.takeLast(2) }.filterValues { it >= need }.keys.map { it.toInt() }
+            .filter { it !in origin && it in line }.sortedByDescending { lastN[it] ?: 0 }
+        if (term.isEmpty()) return null
+        return LineRef(line, origin, term)
     }
 
     /** 一天一条行程的参考答案；无地铁段或当天无地下时段时返回 null。[rows] 须按时间排序。 */
