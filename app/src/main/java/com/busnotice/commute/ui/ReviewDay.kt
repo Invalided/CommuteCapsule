@@ -142,23 +142,30 @@ private fun DayHeader(trip: Trip, day: String, tripsOnDay: List<Trip>, onPickTri
 }
 
 /** 路线条的一段：[ride] 为所含乘车段的序号（-1 为步行与等车）；[merged] 为缺少边界时刻而合并了相邻步行或等车 */
-private class Seg(val ms: Long, val ride: Int, val merged: Boolean)
+private class Seg(val ms: Long, val ride: Int, val merged: Boolean, val open: Boolean = false)
 
-/** 由实测时刻切分路线条；可用时刻不足两个时返回空表 */
-private fun segments(r: TripReviewStore.Day, legs: Int): List<Seg> {
+/**
+ * 由实测时刻切分路线条；可用时刻不足两个时返回空表。
+ * [liveNow] 非空（行程进行中）时，最后一个已知时刻至当前时刻另成一段，标为进行中。
+ */
+private fun segments(r: TripReviewStore.Day, legs: Int, liveNow: Long? = null): List<Seg> {
     // 依次为：出门、各段上车与下车、到达；下标 1 + 2i 为第 i 段上车，2 + 2i 为第 i 段下车
     val pts = ArrayList<Long?>()
     pts += r.startAt
     for (i in 0 until legs) { pts += r.legBoard.getOrNull(i); pts += r.legAlight.getOrNull(i) }
     pts += r.endAt
     val known = pts.indices.filter { pts[it] != null }
-    if (known.size < 2) return emptyList()
+    val tail = known.lastOrNull()?.takeIf { liveNow != null && liveNow > pts[it]!! }?.let { last ->
+        // 最后一个已知时刻为某段上车：进行中的一段为该段乘车，否则为步行或等车
+        Seg(liveNow!! - pts[last]!!, if (last % 2 == 1 && last < 2 * legs + 1) (last - 1) / 2 else -1, false, open = true)
+    }
+    if (known.size + (if (tail != null) 1 else 0) < 2) return emptyList()
     return known.zipWithNext().map { (a, b) ->
         val rides = (0 until legs).filter { i -> a <= 1 + 2 * i && b >= 2 + 2 * i }
         val exact = rides.size == 1 && a == 1 + 2 * rides[0] && b == 2 + 2 * rides[0]
         val ride = rides.firstOrNull() ?: -1
         Seg(pts[b]!! - pts[a]!!, ride, ride >= 0 && !exact)
-    }
+    } + listOfNotNull(tail)
 }
 
 @Composable
@@ -171,7 +178,7 @@ private fun RouteBar(trip: Trip, r: TripReviewStore.Day, live: Boolean, now: Lon
         legs[i].candidates.all { it.type == Candidate.Type.SHUTTLE } -> Fuse.Shuttle
         else -> BusBlue
     }
-    val segs = segments(r, legs.size)
+    val segs = segments(r, legs.size, if (live) now else null)
     val start = r.startAt
     GlassCard(padding = 16.dp) {
         val (head, sub) = when {
@@ -179,11 +186,9 @@ private fun RouteBar(trip: Trip, r: TripReviewStore.Day, live: Boolean, now: Lon
             start != null && r.endAt != null -> "全程 ${durationText(r.endAt - start)}" to "${hm(start)} 出门 · ${hm(r.endAt)} 到达"
             else -> "全程时长未知" to "未记录" + (if (start == null) "出门" else "到达") + "时刻"
         }
-        Row(verticalAlignment = Alignment.Bottom) {
-            Text(head, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.width(8.dp))
-            Text(sub, fontSize = 13.sp, color = Fuse.dim(dark), maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
+        Text(head, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(2.dp))
+        Text(sub, fontSize = 13.sp, color = Fuse.dim(dark))
         Spacer(Modifier.height(12.dp))
         if (segs.isEmpty()) {
             Row(Modifier.fillMaxWidth()) {
@@ -201,7 +206,7 @@ private fun RouteBar(trip: Trip, r: TripReviewStore.Day, live: Boolean, now: Lon
         }
         val total = segs.sumOf { it.ms }.coerceAtLeast(1L)
         // 宽度按实测时长；过短的段保留最小宽度以便辨认
-        val weights = segs.map { maxOf(it.ms.toFloat() / total, 0.09f) }
+        val weights = segs.map { maxOf(it.ms.toFloat() / total, 0.1f) }
         val narrow = segs.map { it.ms.toFloat() / total < 0.13f }
         Row(Modifier.fillMaxWidth()) {
             segs.forEachIndexed { i, sg ->
@@ -214,7 +219,7 @@ private fun RouteBar(trip: Trip, r: TripReviewStore.Day, live: Boolean, now: Lon
         Row(Modifier.fillMaxWidth()) {
             segs.forEachIndexed { i, sg ->
                 Box(Modifier.weight(weights[i]).padding(horizontal = 1.dp).height(if (sg.ride >= 0) 8.dp else 6.dp)
-                    .background(color(sg.ride), RoundedCornerShape(4.dp)))
+                    .background(color(sg.ride).let { c -> if (sg.open) c.copy(alpha = c.alpha * 0.45f) else c }, RoundedCornerShape(4.dp)))
             }
         }
         Spacer(Modifier.height(4.dp))
@@ -222,7 +227,7 @@ private fun RouteBar(trip: Trip, r: TripReviewStore.Day, live: Boolean, now: Lon
             segs.forEachIndexed { i, sg ->
                 val m = Math.round(sg.ms / 60_000.0)
                 val num = if (m == 0L) "<1" else m.toString()
-                val text = (if (narrow[i]) num else "$num 分") + if (sg.merged) "*" else ""
+                val text = (if (narrow[i]) "${num}分" else "$num 分") + if (sg.merged) "*" else ""
                 Text(text, fontSize = 12.sp, fontWeight = if (sg.ride >= 0) FontWeight.Bold else FontWeight.Normal,
                     color = if (sg.ride >= 0) Fuse.ink(dark) else Fuse.dim(dark), style = TnumStyle,
                     maxLines = 1, overflow = TextOverflow.Clip, softWrap = false,
@@ -231,7 +236,8 @@ private fun RouteBar(trip: Trip, r: TripReviewStore.Day, live: Boolean, now: Lon
         }
         Spacer(Modifier.height(10.dp))
         Text("彩色为乘车，灰色为步行与等车，数字为实测分钟数" +
-            (if (segs.any { it.merged }) "；* 表示该段缺少上车或下车时刻，含相邻的步行与等车" else "") + "。",
+            (if (segs.any { it.merged }) "；* 表示该段缺少上车或下车时刻，含相邻的步行与等车" else "") +
+            (if (segs.any { it.open }) "；浅色末段为进行中，截至当前时刻" else "") + "。",
             fontSize = 12.sp, color = Fuse.dim(dark))
     }
 }
@@ -300,7 +306,7 @@ private fun Detail(r: TripReviewStore.Day, n: ReviewNode, fb: String?, dark: Boo
         Modifier.padding(top = 8.dp).fillMaxWidth()
             .background(Fuse.hairline(dark).copy(alpha = 0.04f), RoundedCornerShape(12.dp)).padding(10.dp),
     ) {
-        Text((if (n.alert) "提醒发出 " else "手机判定 ") + hms(n.phoneAt) + " · 参考 " + hms(n.truthAt), fontSize = 12.sp, color = Fuse.dim(dark))
+        Text((if (n.id == TripReview.TRAIN_ARR) "App 预测进站 " else if (n.alert) "提醒发出 " else "手机判定 ") + hms(n.phoneAt) + " · 参考 " + hms(n.truthAt), fontSize = 12.sp, color = Fuse.dim(dark))
         if (r.rerun && n.rerunAt != null) {
             val same = n.rerunAt == n.phoneAt
             val lv = level(n, true)
