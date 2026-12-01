@@ -50,11 +50,13 @@ fun PlacesSetup(modifier: Modifier = Modifier) {
 private fun PlaceRow(kind: Places.Kind, name: String, ver: Int, onChanged: () -> Unit) {
     val ctx = LocalContext.current
     val dark = isSystemInDarkTheme()
+    var confirmClear by remember { mutableStateOf(false) }
+    var confirmOverwrite by remember { mutableStateOf(false) }
     val locate = rememberLocateAction { l ->
         if (l.accuracy > 200f) Toast.makeText(ctx, "定位误差较大（约 ${l.accuracy.toInt()} 米），稍后再试", Toast.LENGTH_SHORT).show()
         else {
             Places.setManual(ctx, kind, l.latitude, l.longitude)
-            Toast.makeText(ctx, "已把当前位置设为$name", Toast.LENGTH_SHORT).show()
+            Toast.makeText(ctx, "已将当前位置设为$name", Toast.LENGTH_SHORT).show()
             onChanged()
         }
     }
@@ -76,12 +78,16 @@ private fun PlaceRow(kind: Places.Kind, name: String, ver: Int, onChanged: () ->
         }
         Spacer(Modifier.height(10.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            PillButton(secondary = manual, onClick = { locate.start() }) {
+            PillButton(secondary = manual, onClick = { if (manual) confirmOverwrite = true else locate.start() }) {
                 Text(if (locate.busy) "定位中…" else if (manual) "重新设为当前位置" else "我现在在$name")
             }
-            if (manual) PillButton(secondary = true, onClick = { Places.clearManual(ctx, kind); onChanged() }) {
+            if (manual) PillButton(secondary = true, onClick = { confirmClear = true }) {
                 Text("改为自动学习")
             }
         }
     }
+    if (confirmOverwrite) ConfirmDestructiveDialog("将当前位置设为$name？", "手动设置的${name}位置将被当前位置替换。", "替换",
+        onConfirm = { confirmOverwrite = false; locate.start() }, onDismiss = { confirmOverwrite = false })
+    if (confirmClear) ConfirmDestructiveDialog("改为自动学习？", "手动设置的${name}位置将被清除，改用自动学到的位置；尚未学到时需约 3 天。", "清除",
+        onConfirm = { confirmClear = false; Places.clearManual(ctx, kind); onChanged() }, onDismiss = { confirmClear = false })
 }

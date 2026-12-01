@@ -173,6 +173,7 @@ private fun RouteListPage(ver: Int, onBack: () -> Unit, onNew: () -> Unit, onFil
     val ctx = LocalContext.current
     val routes = remember(ver) { RouteStore.all(ctx) }
     var opened by remember { mutableStateOf<RouteDef?>(null) }
+    var confirmDel by remember { mutableStateOf<RouteDef?>(null) }
     GlassPage(title = "我的线路", onBack = onBack) {
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -199,8 +200,13 @@ private fun RouteListPage(ver: Int, onBack: () -> Unit, onNew: () -> Unit, onFil
             title = { Text(r.fullName()) },
             text = { Text(r.stops.joinToString(" → ")) },
             confirmButton = { DialogButton("关闭", primary = true, onClick = { opened = null }) },
-            dismissButton = { DialogButton("删除线路", danger = true, onClick = { RouteStore.delete(ctx, r.id); opened = null; onChanged() }) },
+            dismissButton = { DialogButton("删除线路", danger = true, onClick = { confirmDel = r; opened = null }) },
         )
+    }
+    confirmDel?.let { r ->
+        ConfirmDestructiveDialog("删除线路「${r.fullName()}」？", "线路删除后无法恢复。", "删除",
+            onConfirm = { RouteStore.delete(ctx, r.id); confirmDel = null; onChanged() },
+            onDismiss = { confirmDel = null })
     }
 }
 

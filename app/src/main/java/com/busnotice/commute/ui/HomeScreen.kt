@@ -121,6 +121,7 @@ fun HomeScreen(
     }
     val advice = adviceFlow?.takeIf { nowTick < it.busAt + 2 * 60_000L }
     var confirmDelete by remember { mutableStateOf<Trip?>(null) }
+    var confirmResetPlaces by remember { mutableStateOf(false) }
     var confirmSwitch by remember { mutableStateOf<Trip?>(null) }
     var confirmRestart by remember { mutableStateOf<Trip?>(null) }
     var reversing by remember { mutableStateOf(false) }
@@ -260,10 +261,7 @@ fun HomeScreen(
                                 )
                                 DropdownMenuItem(
                                     text = { Text("重置常去地点") },
-                                    onClick = {
-                                        menuOpen = false; Places.reset(ctx); placeVer++
-                                        scope.launch { snack.showSnackbar("已清空自动学到的常去地点，会重新学习；手动设置的保留") }
-                                    },
+                                    onClick = { menuOpen = false; confirmResetPlaces = true },
                                 )
                                 diag?.let { d ->
                                     DropdownMenuItem(
@@ -458,7 +456,7 @@ fun HomeScreen(
             onDismissRequest = { confirmRestart = null },
             shape = DialogShape, containerColor = Fuse.surface(dark), titleContentColor = ink, textContentColor = ink,
             title = { Text("重新开始「${t.name}」？") },
-            text = { Text("会按你现在的位置重新判断走到了第几段。") },
+            text = { Text("将按当前位置重新判断所处的行程段。") },
             confirmButton = {
                 DialogButton("重新开始", primary = true, onClick = {
                     CommuteService.start(ctx, t.id, manual = true, restart = true); confirmRestart = null
@@ -468,13 +466,27 @@ fun HomeScreen(
         )
     }
 
+    if (confirmResetPlaces) ConfirmDestructiveDialog(
+        RESET_PLACES_TITLE, RESET_PLACES_MESSAGE, "重置",
+        onConfirm = {
+            confirmResetPlaces = false; Places.reset(ctx); placeVer++
+            scope.launch {
+                val r = snack.showSnackbar("已清空自动学到的常去地点", actionLabel = "撤销",
+                    duration = androidx.compose.material3.SnackbarDuration.Long)
+                if (r == androidx.compose.material3.SnackbarResult.ActionPerformed && Places.restoreBackup(ctx)) placeVer++
+            }
+        },
+        onDismiss = { confirmResetPlaces = false },
+    )
+
     confirmDelete?.let { t ->
         AlertDialog(
             onDismissRequest = { confirmDelete = null },
             shape = DialogShape, containerColor = Fuse.surface(dark), titleContentColor = ink, textContentColor = ink,
             title = { Text("删除「${t.name}」？") },
+            text = { Text("行程及其定时设置将一并删除，且无法恢复。") },
             confirmButton = {
-                DialogButton("删除", primary = true, onClick = {
+                DialogButton("删除", danger = true, onClick = {
                     Scheduler.cancel(ctx, t.id); TripStore.delete(ctx, t.id); confirmDelete = null; version++
                 })
             },

@@ -26,6 +26,7 @@ fun SettingsScreen(
     var sourceOpen by remember { mutableStateOf(false) }
     var confirmReset by remember { mutableStateOf(false) }
     var resetVer by remember { mutableStateOf(0) }
+    var confirmRestore by remember { mutableStateOf(false) }
     var exportOpen by remember { mutableStateOf(false) }
     var undoOpen by remember { mutableStateOf(false) }
     val undoAt = remember(undoOpen) { com.busnotice.commute.MigrationStore.undoAt(ctx) }
@@ -108,24 +109,33 @@ fun SettingsScreen(
             GlassRow(headline = "重置自动学习的常去地点", supporting = "清空自动学到的家和公司，手动设置的保留",
                 onClick = { confirmReset = true })
         }
+        Places.backupAt(ctx).takeIf { it > 0 && resetVer >= 0 }?.let { at ->
+            item {
+                val t = java.time.Instant.ofEpochMilli(at).atZone(java.time.ZoneId.systemDefault())
+                GlassRow(headline = "恢复重置前的常去地点",
+                    supporting = "备份于 %d 月 %d 日 %02d:%02d".format(t.monthValue, t.dayOfMonth, t.hour, t.minute),
+                    onClick = { confirmRestore = true })
+            }
+        }
     }
     if (sourceOpen) SourceDialog(dark) { sourceOpen = false }
     if (exportOpen) ExportMigrationDialog { exportOpen = false }
     if (undoOpen) UndoImportDialog { undoOpen = false }
-    if (confirmReset) {
-        androidx.compose.material3.AlertDialog(
-            onDismissRequest = { confirmReset = false },
-            shape = DialogShape, containerColor = Fuse.surface(dark),
-            titleContentColor = Fuse.ink(dark), textContentColor = Fuse.ink(dark),
-            title = { androidx.compose.material3.Text("重置常去地点？") },
-            text = { androidx.compose.material3.Text("自动学到的家和公司会清空并重新学习；手动设置的位置保留。") },
-            confirmButton = {
-                DialogButton("重置", primary = true, onClick = {
-                    Places.reset(ctx); confirmReset = false; resetVer++
-                    Toast.makeText(ctx, "已清空，会重新学习", Toast.LENGTH_SHORT).show()
-                })
-            },
-            dismissButton = { DialogButton("取消", onClick = { confirmReset = false }) },
-        )
-    }
+    if (confirmReset) ConfirmDestructiveDialog(
+        RESET_PLACES_TITLE, RESET_PLACES_MESSAGE, "重置",
+        onConfirm = {
+            Places.reset(ctx); confirmReset = false; resetVer++
+            Toast.makeText(ctx, "已清空，将重新学习", Toast.LENGTH_SHORT).show()
+        },
+        onDismiss = { confirmReset = false },
+    )
+    if (confirmRestore) ConfirmDestructiveDialog(
+        "恢复重置前的常去地点？", "将以重置前的备份替换当前自动学到的数据；手动设置的位置保留。", "恢复",
+        onConfirm = {
+            confirmRestore = false
+            val ok = Places.restoreBackup(ctx); resetVer++
+            Toast.makeText(ctx, if (ok) "已恢复" else "没有可恢复的备份", Toast.LENGTH_SHORT).show()
+        },
+        onDismiss = { confirmRestore = false },
+    )
 }
