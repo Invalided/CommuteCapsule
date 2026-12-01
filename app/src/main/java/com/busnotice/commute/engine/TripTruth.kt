@@ -1,0 +1,203 @@
+package com.busnotice.commute.engine
+
+import org.json.JSONObject
+import java.time.Instant
+import java.time.ZoneId
+
+/**
+ * 行程参考答案：只取原始信号，独立于任何判定逻辑。App 内的行程回放与离线打分工具共用此实现。
+ *
+ *   进站     = 连续地下区号时段的开始
+ *   列车开出 = 地下沿线基站首次离开起点站基站集合（无基站序列时，按首个远离起点站 2 公里的定位倒推）
+ *   到站     = 首次出现终点站基站
+ *   出站     = 地下时段后首个地面区号；其次为出站口 500 米内的定位；再次为出站刷卡
+ *   公交上车 = 连续两条 GPS 车速不低于 4 m/s
+ *   到达地点 = 首个进入目标点 300 米内的定位
+ */
+data class TruthLeg(val metro: Boolean, val board: Point?, val alight: Point?)
+
+data class TruthCfg(
+    val key: String,
+    val name: String,
+    val fromHour: Int,
+    val toHour: Int,
+    val legs: List<TruthLeg>,
+    val isMetroTac: (Int) -> Boolean,
+    val lineEnbs: IntRange? = null,
+    val originEnbs: Set<Int> = emptySet(),
+    val termEnbs: List<Int> = emptyList(),
+    val arrivePoint: Point? = null,
+    val zone: ZoneId = ZoneId.systemDefault(),
+)
+
+class Truth(val v: MutableMap<String, Long?> = HashMap(), val src: MutableMap<String, String> = HashMap())
+
+object TripTruth {
+    private const val MIN = 60_000L
+
+    private fun JSONObject.t() = getLong("t")
+
+    private fun nrTac(r: JSONObject): Int? {
+        val cs = r.optJSONArray("cells") ?: return null
+        for (i in 0 until cs.length()) {
+            val c = cs.getJSONObject(i)
+            if (c.optString("type") == "nr") return if (c.has("tac")) c.getInt("tac") else null
+        }
+        return null
+    }
+
+    private fun lteEnb(r: JSONObject): Int? {
+        val cs = r.optJSONArray("cells") ?: return null
+        for (i in 0 until cs.length()) {
+            val c = cs.getJSONObject(i)
+            if (c.optString("type") == "lte") { val id = c.optLong("id", 0); return if (id in 1..0x0FFFFFFF) (id shr 8).toInt() else null }
+        }
+        return null
+    }
+
+    /** 连续地下时段：[开始, 最后一个地下样本, 之后首个地面样本或 -1] */
+    private fun metroRuns(rows: List<JSONObject>, isMetro: (Int) -> Boolean): List<LongArray> {
+        val runs = ArrayList<LongArray>(); var cur: LongArray? = null; val none = -1L
+        for (r in rows) {
+            if (r.optString("k") != "cell") continue
+            val tac = nrTac(r) ?: continue
+            val t = r.t()
+            if (isMetro(tac)) {
+                val c = cur
+                if (c != null && c[2] == none && t - c[1] <= 12 * MIN) c[1] = t
+                else if (c != null && c[2] != none && t - c[2] <= MIN) { c[1] = t; c[2] = none }
+                else { if (c != null) runs += c; cur = longArrayOf(t, t, none) }
+            } else cur?.let { if (it[2] == none) it[2] = t }
+        }
+        cur?.let { runs += it }
+        val m = ArrayList<LongArray>()
+        for (r in runs) {
+            val last = m.lastOrNull()
+            if (last != null && r[0] - (if (last[2] != none) last[2] else last[1]) < 4 * MIN) { last[1] = r[1]; last[2] = r[2] } else m += r
+        }
+        return m.filter { it[1] - it[0] >= 5 * MIN }
+    }
+
+    private fun sustainedSpeed(fx: List<JSONObject>, after: Long, before: Long?, v: Double = 4.0): Long? {
+        val g = fx.filter { it.optString("p") == "gps" && it.t() > after && (before == null || it.t() < before) && it.has("spd") && !it.isNull("spd") }
+        for (i in 0 until g.size - 1) {
+            val a = g[i]; val b = g[i + 1]
+            if (a.getDouble("spd") >= v && b.getDouble("spd") >= v && b.t() - a.t() <= 2 * MIN) return a.optLong("ft", a.t())
+        }
+        return null
+    }
+
+    private fun firstNear(fx: List<JSONObject>, pt: Point, after: Long, rad: Double, before: Long? = null, acc: Double = 100.0): Long? =
+        fx.firstOrNull { it.t() > after && (before == null || it.t() < before) && it.optDouble("acc", 9999.0) <= acc &&
+            Dist.m(it.getDouble("lat"), it.getDouble("lng"), pt.lat, pt.lng) <= rad }?.let { it.optLong("ft", it.t()) }
+
+    private fun firstAway(fx: List<JSONObject>, pt: Point, after: Long, before: Long, gap: Double = 2000.0): Long? {
+        for (r in fx) {
+            val ft = r.optLong("ft", r.t()); val acc = r.optDouble("acc", 9999.0)
+            val d = Dist.m(r.getDouble("lat"), r.getDouble("lng"), pt.lat, pt.lng)
+            if (ft in (after + 1) until before && acc <= 1000 && d - acc > gap) return (ft - d / 9 * 1000).toLong()
+        }
+        return null
+    }
+
+    /** 一天一条行程的参考答案；无地铁段或当天无地下时段时返回 null。[rows] 须按时间排序。 */
+    fun of(cfg: TruthCfg, rows: List<JSONObject>): Truth? {
+        val mi = cfg.legs.indexOfFirst { it.metro }; if (mi < 0) return null
+        val metro = cfg.legs[mi]
+        val fx = rows.filter { it.optString("k") == "loc" }
+        val runs = metroRuns(rows, cfg.isMetroTac)
+            .filter { Instant.ofEpochMilli(it[0]).atZone(cfg.zone).hour.let { h -> h >= cfg.fromHour && h < cfg.toHour } }
+        val run = runs.maxByOrNull { it[1] - it[0] } ?: return null
+        val tr = Truth()
+        tr.v["in"] = run[0]
+        var out: Long? = null
+        if (run[2] >= 0) { out = run[2]; tr.src["out"] = "基站" }
+        else {
+            out = metro.alight?.let { firstNear(fx, it, run[1], 500.0, run[1] + 20 * MIN) }
+            if (out != null) tr.src["out"] = "定位"
+            else rows.firstOrNull { it.optString("k") == "ev" && it.optString("e") == "transit" && it.optString("kind") == "TAP" &&
+                it.optLong("at") > run[1] - 5 * MIN && it.optLong("at") < run[1] + 20 * MIN && it.optLong("at") > run[0] + 5 * MIN }
+                ?.let { out = it.getLong("at"); tr.src["out"] = "刷卡" }
+        }
+        tr.v["out"] = out
+        var dep: Long? = null; var arr: Long? = null
+        cfg.lineEnbs?.let { line ->
+            val seq = ArrayList<Pair<Int, Long>>()
+            for (r in rows) if (r.optString("k") == "cell" && r.t() in run[0]..run[1] && nrTac(r)?.let(cfg.isMetroTac) == true) {
+                val e = lteEnb(r); if (e != null && e in line && (seq.isEmpty() || seq.last().first != e)) seq += e to r.t()
+            }
+            dep = seq.firstOrNull { it.first !in cfg.originEnbs }?.second
+            dep?.let { d -> for (term in cfg.termEnbs) { arr = seq.firstOrNull { it.first == term && it.second > d }?.second; if (arr != null) break } }
+        }
+        if (dep != null) tr.src["dep"] = "基站" else { dep = metro.board?.let { firstAway(fx, it, run[0], run[1]) }; if (dep != null) tr.src["dep"] = "定位" }
+        tr.v["dep"] = dep; tr.v["arr"] = arr
+        if (mi > 0) {
+            val bb = sustainedSpeed(fx, run[0] - 60 * MIN, run[0]); tr.v["bus_board"] = bb
+            tr.v["xfer_arr"] = metro.board?.let { firstNear(fx, it, bb ?: (run[0] - 60 * MIN), 300.0, run[0] + MIN) }
+        } else if (cfg.legs.size > 1) {
+            val from = out ?: run[1]
+            val bb = sustainedSpeed(fx, from, from + 90 * MIN); tr.v["bus_board"] = bb
+            tr.v["home_near"] = cfg.arrivePoint?.let { firstNear(fx, it, bb ?: run[1], 300.0) }
+        }
+        return tr
+    }
+}
+
+/** 回放时间轴上的一个节点：手机当时的判定时刻与参考答案并列 */
+data class ReviewNode(
+    val id: String,
+    val label: String,
+    /** true：提醒类，偏差为提前量（参考 − 提醒，负数即晚到）；false：判定类，偏差为误差（判定 − 参考） */
+    val alert: Boolean,
+    val phoneAt: Long?,
+    val truthAt: Long?,
+) {
+    /** 偏差（分钟，保留一位小数）；任一时刻缺失时为 null */
+    val deltaMin: Double? get() {
+        val a = phoneAt; val b = truthAt
+        if (a == null || b == null || a == 0L || b == 0L) return null
+        val ms = if (alert) b - a else a - b
+        return Math.round(ms / 6000.0) / 10.0
+    }
+}
+
+object TripReview {
+    private const val MIN = 60_000L
+
+    /**
+     * 按行程顺序列出各节点；节点集合与离线成绩单的指标一致。
+     * [tr] 为 null（当天未识别出地下时段）时只列手机当时的判定，参考时刻全部缺失。
+     */
+    fun nodes(cfg: TruthCfg, rows: List<JSONObject>, tr: Truth?): List<ReviewNode> {
+        val v: Map<String, Long?> = tr?.v ?: emptyMap()
+        val tin = v["in"]
+        val es = rows.filter { it.optString("k") == "ev" && (tin == null || it.getLong("t") in (tin - 100 * MIN)..(tin + 150 * MIN)) }
+        fun first(name: String, f: (JSONObject) -> Boolean = { true }) = es.firstOrNull { it.optString("e") == name && f(it) }
+        fun board(leg: Int) = first("boarded") { it.optInt("leg", -1) == leg }?.let { it.optLong("at").takeIf { a -> a > 0 } ?: it.getLong("t") }
+        val mi = cfg.legs.indexOfFirst { it.metro }
+        if (mi < 0) return listOf(
+            ReviewNode("bus_board", "上车", false, board(0), null),
+            ReviewNode("home_alert", "到达提醒", true, first("arrive_alert")?.getLong("t"), null),
+        )
+        return if (mi > 0) {
+            val al = es.firstOrNull { it.optString("e") == "alert" && it.optString("title").startsWith("快到") &&
+                (tin == null || it.getLong("t") > tin) && !it.optString("title").contains('·') }
+            listOf(
+                ReviewNode("bus_board", "公交上车", false, board(0), v["bus_board"]),
+                ReviewNode("xfer_alert", "换乘提醒", true, first("transfer_alert")?.getLong("t"), v["xfer_arr"]),
+                ReviewNode("metro_board", "地铁上车", false, board(1), v["dep"]),
+                ReviewNode("arrive_alert", "到站提醒", true, al?.getLong("t"), v["arr"]),
+            )
+        } else listOf(
+            ReviewNode("metro_board", "地铁上车", false, board(0), v["dep"]),
+            ReviewNode("xfer_alert", "换乘提醒", true, first("transfer_alert")?.getLong("t"), v["arr"]),
+            ReviewNode("alight", "下车判定", false, first("alight_detect")?.optLong("at"), v["arr"]),
+            ReviewNode("bus_board", "公交上车", false, board(1), v["bus_board"]),
+            ReviewNode("home_alert", "到家提醒", true, first("arrive_alert")?.getLong("t"), v["home_near"]),
+        )
+    }
+
+    /** 读取 JSONL 文本行，解析失败的行跳过，按时间排序 */
+    fun parse(lines: List<String>): List<JSONObject> =
+        lines.mapNotNull { runCatching { JSONObject(it) }.getOrNull() }.filter { it.has("t") }.sortedBy { it.getLong("t") }
+}

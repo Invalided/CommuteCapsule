@@ -12,7 +12,7 @@ import androidx.compose.ui.unit.sp
 import com.busnotice.commute.Places
 import com.busnotice.commute.Transit
 
-/** 设置：家和公司、线路数据、设置检查、首次引导、系统备份、迁移、更新、学习数据 */
+/** 设置：家和公司、线路数据、行程回放、设置检查、首次引导、系统备份、迁移、更新、学习数据 */
 @Composable
 fun SettingsScreen(
     onBack: () -> Unit,
@@ -20,6 +20,7 @@ fun SettingsScreen(
     onOnboarding: (() -> Unit)? = null,
     onImport: (() -> Unit)? = null,
     onRoutes: (() -> Unit)? = null,
+    onReview: (() -> Unit)? = null,
 ) {
     val ctx = LocalContext.current
     val dark = isSystemInDarkTheme()
@@ -47,6 +48,12 @@ fun SettingsScreen(
         }
         if (onRoutes != null) item {
             GlassRow(headline = "我的线路", supporting = "按站名新建线路、生成反向线路，导入或导出线路文件", onClick = onRoutes)
+        }
+        if (onReview != null) {
+            sectionHeader("行程记录")
+            item {
+                GlassRow(headline = "行程回放", supporting = "按天查看各项判定与提醒的时刻，与参考时刻对照，并逐项反馈准确度", onClick = onReview)
+            }
         }
         if (onChecks != null || onOnboarding != null) sectionHeader("权限与引导")
         if (onChecks != null) item {

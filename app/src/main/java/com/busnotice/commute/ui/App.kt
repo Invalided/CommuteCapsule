@@ -37,6 +37,7 @@ sealed interface Screen {
     data object Settings : Screen
     data object Checks : Screen
     data object Routes : Screen
+    data object Review : Screen
 }
 
 @Composable
@@ -90,6 +91,7 @@ fun App(resumeTick: Int) {
             Screen.Settings -> screen = Screen.Home
             Screen.Checks -> screen = Screen.Settings
             Screen.Routes -> screen = Screen.Settings
+            Screen.Review -> screen = Screen.Settings
             else -> screen = Screen.Edit
         }
     }
@@ -108,6 +110,7 @@ fun App(resumeTick: Int) {
                     onBack = { screen = Screen.Home },
                     onChecks = { screen = Screen.Checks },
                     onRoutes = { screen = Screen.Routes },
+                    onReview = { screen = Screen.Review },
                     onOnboarding = {
                         OnboardingState.replay(ctx); coachStep = OnboardingState.step(ctx); coachOn = true; screen = Screen.Home
                     },
@@ -115,6 +118,7 @@ fun App(resumeTick: Int) {
                 )
                 Screen.Checks -> SetupScreen(resumeTick) { screen = Screen.Settings }
                 Screen.Routes -> RouteBookScreen { screen = Screen.Settings }
+                Screen.Review -> ReviewScreen { screen = Screen.Settings }
                 Screen.Edit -> TripEditor(
                     trip = draft,
                     onChange = { draft = it },

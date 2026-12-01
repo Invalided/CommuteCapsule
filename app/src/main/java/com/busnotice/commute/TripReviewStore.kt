@@ -1,0 +1,89 @@
+package com.busnotice.commute
+
+import android.content.Context
+import com.busnotice.commute.engine.Point
+import com.busnotice.commute.engine.ReviewNode
+import com.busnotice.commute.engine.TripReview
+import com.busnotice.commute.engine.TripTruth
+import com.busnotice.commute.engine.TruthCfg
+import com.busnotice.commute.engine.TruthLeg
+import java.io.File
+
+/**
+ * 行程回放的数据来源：读取本机行程记录，生成当天时间轴。全部在本机完成，不上传任何数据。
+ */
+object TripReviewStore {
+    /** 一天一条行程的回放结果 */
+    data class Day(
+        val day: String,
+        /** 胶囊启动（出门）时刻 */
+        val startAt: Long?,
+        /** 参考进站、出站时刻；当天未识别出地下时段时为 null */
+        val inAt: Long?,
+        val outAt: Long?,
+        val nodes: List<ReviewNode>,
+        /** 是否得到参考答案 */
+        val hasTruth: Boolean,
+    )
+
+    private fun suffix(trip: Trip) = "_${trip.id.take(8)}.jsonl"
+
+    /** 该行程有记录的日期，最新在前 */
+    fun days(ctx: Context, trip: Trip): List<String> =
+        TraceStore.files(ctx).filter { it.name.endsWith(suffix(trip)) }.map { it.name.substringBefore('_') }.sortedDescending()
+
+    private fun point(lat: Double, lng: Double) = if (lat.isNaN() || lng.isNaN()) null else Point(lat, lng)
+
+    /** 由行程设置与已学到的地下区号构造参考答案所需的配置 */
+    fun cfg(ctx: Context, trip: Trip): TruthCfg {
+        val learner = MetroCells.load(ctx)
+        val legs = trip.legs.map { l ->
+            val board = l.candidates.firstOrNull { it.hasCoord() }?.let { point(it.lat, it.lng) }
+            val alight = l.candidates.firstNotNullOfOrNull { point(it.alightLat, it.alightLng) }
+            TruthLeg(l.isMetroOnly(), board, alight)
+        }
+        val from = ((trip.startMinute - trip.warmupMin).coerceAtLeast(0)) / 60
+        val to = (trip.endMinute / 60 + 3).coerceAtMost(24)
+        return TruthCfg(
+            key = trip.id.take(8), name = trip.name, fromHour = from, toHour = to, legs = legs,
+            isMetroTac = { learner.isMetroTac(it) }, arrivePoint = legs.lastOrNull()?.alight,
+        )
+    }
+
+    /** 读取并计算一天的回放；无记录时返回 null。须在后台线程调用。 */
+    fun load(ctx: Context, trip: Trip, day: String): Day? {
+        val f = File(TraceStore.dir(ctx), day + suffix(trip))
+        if (!f.exists()) return null
+        val rows = TripReview.parse(TraceStore.readLines(ctx, f))
+        if (rows.isEmpty()) return null
+        val cfg = cfg(ctx, trip)
+        val tr = runCatching { TripTruth.of(cfg, rows) }.getOrNull()
+        val startAt = rows.firstOrNull { it.optString("k") == "ev" && it.optString("e") == "start" }?.getLong("t")
+        return Day(day, startAt, tr?.v?.get("in"), tr?.v?.get("out"), TripReview.nodes(cfg, rows, tr), tr != null)
+    }
+}
+
+/** 逐项反馈：针对时间轴上的单个节点，只用于评估判定准确度，不修改任何行程设置 */
+object ReviewFeedback {
+    private const val PREFS = "review_feedback"
+
+    /** 提醒类：早了 / 刚好 / 晚了 */
+    const val EARLY = "early"
+    const val OK = "ok"
+    const val LATE = "late"
+    /** 判定类：实际更早 / 实际更晚（准确沿用 [OK]） */
+    const val BEFORE = "before"
+    const val AFTER = "after"
+
+    private fun key(trip: Trip, day: String, node: String) = "$day|${trip.id.take(8)}|$node"
+
+    fun get(ctx: Context, trip: Trip, day: String, node: String): String? =
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(key(trip, day, node), null)
+
+    /** [value] 为 null 时撤回该节点的反馈 */
+    fun set(ctx: Context, trip: Trip, day: String, node: String, value: String?) {
+        val e = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+        if (value == null) e.remove(key(trip, day, node)) else e.putString(key(trip, day, node), value)
+        e.apply()
+    }
+}
