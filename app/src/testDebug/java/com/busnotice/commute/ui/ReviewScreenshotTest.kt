@@ -8,6 +8,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 import com.busnotice.commute.Candidate
+import com.busnotice.commute.DepartDetector
 import com.busnotice.commute.Leg
 import com.busnotice.commute.ReviewFeedback
 import com.busnotice.commute.Trip
@@ -46,7 +47,8 @@ class ReviewScreenshotTest {
     private val back = Trip(name = "下班", startMinute = 18 * 60, legs = trip.legs.reversed())
 
     private val data = TripReviewStore.Day(
-        day = day, startAt = at(8, 12), inAt = at(8, 20), outAt = at(8, 42),
+        day = day, startAt = at(8, 3), inAt = at(8, 20), outAt = at(8, 42),
+        departAt = at(8, 12), departBy = DepartDetector.BY_MOVE,
         nodes = listOf(
             ReviewNode(TripReview.TRAIN_ARR, "列车到站", true, at(8, 23, 10), null),
             ReviewNode("metro_board", "地铁上车", false, at(8, 25, 30), at(8, 24), rerunAt = at(8, 24, 20)),
@@ -86,6 +88,9 @@ class ReviewScreenshotTest {
     @Test fun dayExpanded() = shoot("review_day_expanded", "metro_board")
 
     @Test fun dayLive() = shoot("review_day_live", null, d = liveData, live = true)
+
+    /** 未识别离开出发地：「出门」取胶囊启动时刻并注明 */
+    @Test fun dayNoDepart() = shoot("review_day_no_depart", null, d = data.copy(departAt = null, departBy = null))
 
     @Test @Config(qualifiers = "w360dp-h1600dp-xxhdpi")
     fun dayLarge() = shoot("review_day_large", null, fontScale = 1.3f)

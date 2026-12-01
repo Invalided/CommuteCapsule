@@ -423,6 +423,10 @@ object Places {
     private fun confirmed(ctx: Context, kind: Kind): Pair<Double, Double>? =
         choose(manual(ctx, kind), sampledOrSnapshot(ctx, kind), null, voted(ctx, kind))
 
+    /** 确认的家或公司中心（手动设置优先）；未确认时为 null */
+    @Synchronized
+    fun center(ctx: Context, kind: Kind): Pair<Double, Double>? = confirmed(ctx, kind)
+
     /** 在确认地点 200 米 + min(精度, 150) 米内 → 家/公司；两个都确认了但都不在 → 路上；其余 → 未知 */
     @Synchronized
     fun classify(ctx: Context, lat: Double, lng: Double, acc: Float): Label {

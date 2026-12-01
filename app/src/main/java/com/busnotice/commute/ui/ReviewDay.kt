@@ -149,9 +149,9 @@ private class Seg(val ms: Long, val ride: Int, val merged: Boolean, val open: Bo
  * [liveNow] 非空（行程进行中）时，最后一个已知时刻至当前时刻另成一段，标为进行中。
  */
 private fun segments(r: TripReviewStore.Day, legs: Int, liveNow: Long? = null): List<Seg> {
-    // 依次为：出门、各段上车与下车、到达；下标 1 + 2i 为第 i 段上车，2 + 2i 为第 i 段下车
+    // 依次为：出门（识别出的离开时刻，未识别时为胶囊启动时刻）、各段上车与下车、到达；下标 1 + 2i 为第 i 段上车，2 + 2i 为第 i 段下车
     val pts = ArrayList<Long?>()
-    pts += r.startAt
+    pts += r.leaveAt
     for (i in 0 until legs) { pts += r.legBoard.getOrNull(i); pts += r.legAlight.getOrNull(i) }
     pts += r.endAt
     val known = pts.indices.filter { pts[it] != null }
@@ -179,7 +179,7 @@ private fun RouteBar(trip: Trip, r: TripReviewStore.Day, live: Boolean, now: Lon
         else -> BusBlue
     }
     val segs = segments(r, legs.size, if (live) now else null)
-    val start = r.startAt
+    val start = r.leaveAt
     GlassCard(padding = 16.dp) {
         val (head, sub) = when {
             live && start != null -> "进行中 · 已 ${durationText(now - start)}" to "${hm(start)} 出门"
@@ -253,7 +253,7 @@ private fun Timeline(
 ) {
     val dark = isSystemInDarkTheme()
     val entries = buildList {
-        add(Entry(r.startAt, "出门", null, "胶囊启动"))
+        add(Entry(r.leaveAt, "出门", null, TripReviewStore.departNote(r)))
         if (r.busStopAt != null) add(Entry(r.busStopAt, "到公交站", null, "参考时刻 · 由步数与位置推算"))
         if (r.inAt != null) add(Entry(r.inAt, "进地铁站", null, "参考时刻"))
         // 进行中：尚未发生的节点不显示

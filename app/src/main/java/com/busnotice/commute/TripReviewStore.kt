@@ -19,7 +19,7 @@ object TripReviewStore {
     /** 一天一条行程的回放结果 */
     data class Day(
         val day: String,
-        /** 胶囊启动（出门）时刻 */
+        /** 胶囊启动时刻 */
         val startAt: Long?,
         /** 参考进站、出站时刻；当天未识别出地下时段时为 null */
         val inAt: Long?,
@@ -38,7 +38,29 @@ object TripReviewStore {
         val busStopAt: Long? = null,
         /** 记录中是否已有行程结束事件 */
         val ended: Boolean = true,
-    )
+        /** 识别出的离开出发地（出门）时刻与依据；未识别时为 null */
+        val departAt: Long? = null,
+        val departBy: String? = null,
+    ) {
+        /** 「出门」所用时刻：识别出的离开时刻，未识别时取胶囊启动时刻 */
+        val leaveAt: Long? get() = departAt ?: startAt
+    }
+
+    /** 「出门」节点的说明文字 */
+    fun departNote(d: Day): String = if (d.departAt == null) "未识别离家，取启动时刻" else "依据：" + when (d.departBy) {
+        DepartDetector.BY_WIFI -> "Wi-Fi 断开后持续步行"
+        DepartDetector.BY_MOVE -> "持续步行且位置移动"
+        DepartDetector.BY_CELL -> "持续步行且基站变化"
+        DepartDetector.BY_LEAVE_WIFI -> "出发地 Wi-Fi 断开并已走动"
+        DepartDetector.BY_LEAVE_LOC -> "定位离开出发地范围"
+        DepartDetector.BY_AWAY -> "启动时已不在出发地"
+        else -> "离开出发地识别"
+    }
+
+    /** 当天记录中的离开出发地事件：取第一条（时刻, 依据） */
+    fun departOf(rows: List<org.json.JSONObject>): Pair<Long, String>? =
+        rows.firstOrNull { it.optString("k") == "ev" && it.optString("e") == "depart" && it.optLong("at") > 0L }
+            ?.let { it.getLong("at") to it.optString("by") }
 
     /** 进程内缓存：（行程、日期、记录文件长度）→ 结果；记录追加后自动失效 */
     private val cache = java.util.concurrent.ConcurrentHashMap<String, Day>()
@@ -125,8 +147,10 @@ object TripReviewStore {
         val nodes = TripReview.nodes(cfg, rows, tr).map { n -> re?.get(n.id)?.let { n.copy(rerunAt = it) } ?: n }
         val lt = runCatching { TripReview.legTimes(cfg, rows, tr) }.getOrNull()
         val ended = rows.any { it.optString("k") == "ev" && it.optString("e") in END_EVENTS }
+        val dep = departOf(rows)
         return Day(day, startAt, tr?.v?.get("in"), tr?.v?.get("out"), nodes, tr != null, re != null,
             legBoard = lt?.board.orEmpty(), legAlight = lt?.alight.orEmpty(), endAt = lt?.end, busStopAt = lt?.busStop, ended = ended,
+            departAt = dep?.first, departBy = dep?.second,
         ).also { cache[ck] = it }
     }
 }

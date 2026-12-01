@@ -181,8 +181,14 @@ class CommuteService : Service() {
         /** 撤销窗口来自自动判断（按钮显示「未上车」）还是手点（显示「撤销上车」） */
         val undoAuto = MutableStateFlow(false)
         /** 自动判断中允许用户撤回的来源：单步的车速判断。刷卡、跳段等多步推进不提供撤回 */
-        private val UNDOABLE_AUTO = setOf("speed", "at_stop", "gps")
+        private val UNDOABLE_AUTO = setOf("speed", "at_stop", "gps", "stop_leave")
         private const val NEAR_STOP_M = 120.0
+        /** 进入待命前，至少已运行的时长（先用全速拿到准确的出发地判断） */
+        private const val STANDBY_AFTER_START_MS = 60_000L
+        /** 未连接家里 Wi-Fi 时，多久没有走动才进入待命 */
+        private const val STANDBY_QUIET_MS = 120_000L
+        /** 待命中持续步行达到此时长即退出待命 */
+        private const val STANDBY_WAKE_WALK_MS = 15_000L
         @Volatile var instance: CommuteService? = null
 
         /**
@@ -222,7 +228,8 @@ class CommuteService : Service() {
         }
     }
 
-    private enum class Power { OFF, LOW, HIGH }
+    /** STANDBY：离开出发地前的低功耗待命，只用网络定位、60 秒一次 */
+    private enum class Power { OFF, STANDBY, LOW, HIGH }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     /** 偏离识别（观察模式）：只写诊断事件，不影响提醒、行程进度与学习 */
@@ -275,6 +282,21 @@ class CommuteService : Service() {
     private var busEtaAt = 0L          // 按沿线距离估的到站时刻
 
     private val listener = LocationListener { loc -> onLocation(loc) }
+
+    // ---------- 离开出发地（出门）识别与离开前的低功耗待命 ----------
+    private var departDet = DepartDetector()
+    private var departAt = 0L
+    private var departBy = ""
+    private var cellSeen = false
+    private var wifiNow: TraceLog.WifiSnap? = null
+    private var wifiSince = 0L
+    private var wifiObserved = false
+    private var standby = false
+    private val stats = TripStats()
+    // 在站等车：离开出发地后在首段上车站附近静止（见 [StopWait]）
+    private var waitFix: Location? = null
+    private var lastAtStopT = 0L
+    private var stepsAtStop = -1L
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -331,6 +353,11 @@ class CommuteService : Service() {
         locBlockedReason = null
         TraceLog.event("dev", "what" to (if (Health.screenOn(this)) "screen_on" else "screen_off"), "plugged" to Health.plugged(this))
         TraceLog.onCell = { snap -> scope.launch(Dispatchers.Main) { runCatching { onCell(snap) }.onFailure { Log.w(TAG, "基站处理失败", it) } } }
+        TraceLog.onStep = { at, n -> scope.launch(Dispatchers.Main) { runCatching { onStep(at, n) }.onFailure { Log.w(TAG, "步数处理失败", it) } } }
+        TraceLog.onWifi = { w -> scope.launch(Dispatchers.Main) { runCatching { onWifi(w) }.onFailure { Log.w(TAG, "Wi-Fi 处理失败", it) } } }
+        departDet = DepartDetector(); departAt = 0L; departBy = ""; cellSeen = false
+        wifiNow = null; wifiSince = 0L; wifiObserved = false; standby = false; stats.reset()
+        waitFix = null; lastAtStopT = 0L; stepsAtStop = -1L
         runCatching { devShadow.begin(this, t) }
         walkFixes.clear(); firstWalkDone = false; userRestarted = restart
         metroGate.reset(); enterVetoAt = 0L; cellExitAt = 0L; lastUgAt = 0L; surfaceSince = 0L; goodGpsAt = 0L; LiveNotifier.resetGate(); pendingArriveAlert = null; if (metroRideOn) fpRec.finish(); metroRideOn = false; tacLearner = null
@@ -357,6 +384,9 @@ class CommuteService : Service() {
         geoStart = intent?.getBooleanExtra("fresh", false) == true && !restart && !manual
         if (fresh) clearRun()
         val resumedDl = if (fresh) null else restoreRun(t)
+        // 离开出发地：「离开某地才启动」的行程以启动依据为准；当天已识别过的沿用，不重复识别
+        if (intent != null && !manual && t.leaveMode()) DepartStore.takeLeave(this, t.id)?.let { (at, by) -> markDepart(at, by) }
+        if (departAt == 0L) DepartStore.recent(this, t.id)?.let { (at, by) -> markDepart(at, by, restoredState = true) }
         // 看板缓存：接着中断前那趟跑就先用存下的看板顶上（第一轮刷新前首页不空着）；新的一趟就删掉旧缓存
         if (resumedDl != null) LiveState.ensureRestored(this, t.id) else LiveState.clearPersisted(this)
         loop = scope.launch { runLoop(resumedDl ?: if (fresh) freshDeadline(t) else deadline(t, manual)) }
@@ -772,6 +802,7 @@ class CommuteService : Service() {
     private suspend fun runLoop(deadline: Long) {
         deadlineAt = deadline
         while (scope.isActive && System.currentTimeMillis() < deadlineAt) {
+            stats.wakes++
             val wait = try { tick() } catch (e: Exception) {
                 Log.w(TAG, "刷新失败", e); 20_000L
             }
@@ -789,6 +820,8 @@ class CommuteService : Service() {
     /** 刷新一次，返回下次刷新的间隔 */
     private suspend fun tick(): Long {
         if (tail) return tailTick(System.currentTimeMillis())
+        updateStandby(System.currentTimeMillis())
+        observePlaceWifi(System.currentTimeMillis())
         commitBoard(System.currentTimeMillis())
         flushPendingLearn(System.currentTimeMillis())
         retryDeferredTap(System.currentTimeMillis())
@@ -825,6 +858,7 @@ class CommuteService : Service() {
             // 按位置判定下车通常偏晚：换乘起点取预计到站与判定时刻中较早者
             if (prevArrive in (boardedAt + 1) until now) xferArriveAt = prevArrive
         }
+        checkStopWait(leg, fresh, now)
         if (nearest != null && nearest <= NEAR_STOP_M && nearSince == 0L && nearOk) {
             nearSince = now
             runCatching { learnTransferWalk(now + Decision.walkSeconds(nearest) * 1000L) }
@@ -1743,6 +1777,8 @@ class CommuteService : Service() {
     private fun setPower(want: Power) {
         val now = System.currentTimeMillis()
         var p = want
+        // 离开出发地前的待命：除关闭定位外一律降为待命档，出发提醒的倒计时由主循环计算，不受定位频率影响
+        if (standby && p != Power.OFF) p = Power.STANDBY
         if (p == Power.HIGH) {
             if (now < coolUntil) p = Power.LOW
             else if (power == Power.HIGH && highSince > 0 && now - highSince > 90_000 &&
@@ -1767,16 +1803,18 @@ class CommuteService : Service() {
                 // GPS + 网络两路就够，不再叠加 fused（它内部也会开 GPS，等于重复）
                 Power.HIGH -> it == LocationManager.GPS_PROVIDER || it == LocationManager.NETWORK_PROVIDER
                 Power.LOW -> it == LocationManager.NETWORK_PROVIDER || it == LocationManager.FUSED_PROVIDER
+                // 待命只用网络定位：融合定位可能自行打开 GPS
+                Power.STANDBY -> it == LocationManager.NETWORK_PROVIDER
                 Power.OFF -> false
             }
-        }.ifEmpty { listOf(LocationManager.GPS_PROVIDER) }
-        val interval = if (p == Power.HIGH) 5_000L else 30_000L
+        }.ifEmpty { listOf(if (p == Power.STANDBY) LocationManager.FUSED_PROVIDER else LocationManager.GPS_PROVIDER) }
+        val interval = when (p) { Power.HIGH -> 5_000L; Power.STANDBY -> 60_000L; else -> 30_000L }
         // 不设最小位移：人不动时也照样按间隔回调，否则在家里一直「定位中」
         val minDist = 0f
         providers.forEach { pr ->
             try {
                 if (best == null) m.getLastKnownLocation(pr)?.let { onLocation(it) }
-                if (m.isProviderEnabled(pr)) m.requestLocationUpdates(pr, interval, minDist, listener, Looper.getMainLooper())
+                if (m.isProviderEnabled(pr)) { m.requestLocationUpdates(pr, interval, minDist, listener, Looper.getMainLooper()); stats.locRequests++ }
             } catch (e: Exception) {
                 Log.w(TAG, "定位源 $pr 不可用", e)
             }
@@ -1818,7 +1856,7 @@ class CommuteService : Service() {
             if (placeStart == null && legIdx == 0 && boardedAt == 0L && loc.time >= startedAt - 30_000) placeStart = Location(loc)
             val l = Places.classify(this, loc.latitude, loc.longitude, loc.accuracy)
             if (l != lastPlace) { lastPlace = l; placeSince = loc.time; TraceLog.event("place", "label" to l.name) }
-            if (startLabel == null && !restored && loc.time - startedAt < 120_000L) startLabel = l
+            if (startLabel == null && !restored && loc.time - startedAt < 120_000L) { startLabel = l; onStartLabel(l) }
             val neverBoarded = legIdx == 0 && boardedAt == 0L && !riding
             // 由上车站地理围栏触发，但首个高精度定位位于家或公司：判定为误触发。
             // 静默结束，并且不算「今天已经走过」，等真离开时还能自动开始
@@ -1917,6 +1955,7 @@ class CommuteService : Service() {
         // 定位整段断掉（系统冻结后台）：记下断了多久，给保活排查用
         if (lastLocAt > 0 && nowL - lastLocAt > 3 * 60_000L) TraceLog.event("loc_gap", "sec" to (nowL - lastLocAt) / 1000)
         lastLocAt = nowL
+        stats.locFixes++
         TraceLog.loc(loc)
         runCatching { devShadow.fix(loc) }
         placeFix(loc)
@@ -1931,6 +1970,9 @@ class CommuteService : Service() {
             walkFixes.addLast(WalkLearn.Fix(loc.time, loc.latitude, loc.longitude, loc.accuracy))
             while (walkFixes.size > 300) walkFixes.removeFirst()
         }
+        if (::trip.isInitialized && !tail && departAt == 0L && loc.time >= startedAt - 30_000L) {
+            departDet.fix(loc.time, loc.latitude, loc.longitude, loc.accuracy); afterDepartInput()
+        }
         if (!::trip.isInitialized || riding) return
         if (!tail) runCatching { kfFeed(loc) }
 
@@ -1938,6 +1980,7 @@ class CommuteService : Service() {
         val trusted = loc.provider == LocationManager.GPS_PROVIDER && loc.accuracy <= 30f && loc.time != lastSpeedFixT
         if (trusted) lastSpeedFixT = loc.time
         val strictOk = strictPass(loc, spd, trusted)
+        if (stopWaitLeft(loc, spd, trusted, strictOk)) return
         // 中途才打开：还没到过上车点、但速度像坐车且贴着这条线走 → 说明已经在车上了
         if (spd != null && trusted) {
             speeds.addLast(spd); if (speeds.size > 5) speeds.removeFirst()
@@ -1976,6 +2019,148 @@ class CommuteService : Service() {
             TraceLog.event("bus_fast_wait", "spd" to spd, "near" to (nearSince > 0), "boardedAt" to boardedAt, "onLine" to routeHits.toList().takeLast(3).count { it },
                 "route" to trip.legs[legIdx].candidates.count { routes[it.lineId] != null }, "fast" to fastFixes)
         }
+    }
+
+    // ---------- 离开出发地（出门）识别 ----------
+
+    /** 是否仍需识别离开：首段尚未上车 */
+    private fun departPending() = ::trip.isInitialized && departAt == 0L && legIdx == 0 && boardedAt == 0L && !riding && !tail && !finishing
+
+    private fun onStep(at: Long, n: Long) {
+        if (!::trip.isInitialized || tail || finishing) return
+        departDet.step(at, n)
+        // 待命中开始持续步行：立即恢复全速，离开时的定位与判断不受待命影响
+        if (standby && departDet.walking && departDet.walkMs() >= STANDBY_WAKE_WALK_MS) setStandby(false, "walk")
+        afterDepartInput()
+    }
+
+    private fun onWifi(w: TraceLog.WifiSnap) {
+        if (!::trip.isInitialized || tail || finishing) return
+        val prev = wifiNow
+        wifiNow = w
+        if (!w.on || prev?.on != true || prev.bssidHash != w.bssidHash) wifiSince = if (w.on) w.t else 0L
+        val onPlace = w.on && placeWifiKnown(w)
+        departDet.wifi(w.t, onPlace)
+        if (standby && !onPlace && prev?.on == true) setStandby(false, "wifi_off")
+        afterDepartInput()
+    }
+
+    /** 当前 Wi-Fi 是否为出发地（家或公司）的 Wi-Fi：本机学到的，或「离开某地才启动」行程已学到的出发地 Wi-Fi */
+    private fun placeWifiKnown(w: TraceLog.WifiSnap): Boolean {
+        val label = startLabel?.takeIf { it == Places.Label.HOME || it == Places.Label.WORK } ?: return false
+        if (PlaceWifi.known(this, label, w.bssidHash, w.ssidHash)) return true
+        return trip.leaveMode() && w.ssid != null && OfficeWifi.known(this, trip.id, w.ssid)
+    }
+
+    /** 首个可靠定位确定出发地：在家或公司时以其中心作为位移参照；已确认不在任何一处时，启动时刻即离开时刻 */
+    private fun onStartLabel(l: Places.Label) {
+        when (l) {
+            Places.Label.HOME -> departDet.center = Places.center(this, Places.Kind.HOME)
+            Places.Label.WORK -> departDet.center = Places.center(this, Places.Kind.WORK)
+            Places.Label.ON_THE_WAY -> if (departPending()) markDepart(startedAt, DepartDetector.BY_AWAY)
+            Places.Label.UNKNOWN -> {}
+        }
+        // Wi-Fi 状态先于出发地确定时，按出发地重新比对一次
+        wifiNow?.let { w -> if (w.on) departDet.wifi(w.t, placeWifiKnown(w)) }
+    }
+
+    private fun afterDepartInput() {
+        if (!departPending()) return
+        val r = departDet.result ?: return
+        markDepart(r.at, r.by, r)
+    }
+
+    private fun markDepart(at: Long, by: String, r: DepartDetector.Result? = null, restoredState: Boolean = false) {
+        if (departAt > 0L || !::trip.isInitialized) return
+        departAt = at; departBy = by
+        if (r == null) departDet.markExternal(at, by)
+        val b = best
+        val stopD = b?.let { f -> trip.legs.firstOrNull()?.candidates?.mapNotNull { it.distanceFrom(f.latitude, f.longitude) }?.minOrNull() }
+        TraceLog.event("depart", "at" to at, "by" to by, "walkS" to r?.walkS, "moveM" to r?.moveM, "cell" to r?.cell,
+            "wifi" to departDet.onPlaceWifi, "place" to startLabel?.name, "stopD" to stopD?.toInt(), "restored" to restoredState.takeIf { it })
+        if (!restoredState) DepartStore.save(this, trip.id, at, by)
+        setStandby(false, "depart")
+    }
+
+    // ---------- 离开出发地前的低功耗待命 ----------
+
+    /**
+     * 行程已启动、仍在家（连着家里 Wi-Fi，或 [STANDBY_QUIET_MS] 内没有走动）时进入待命：
+     * 只用网络定位且 60 秒一次，加速度批量上报，暂停磁场与气压。识别到离开、开始持续步行或家里 Wi-Fi 断开时立即退出。
+     * 主循环的刷新间隔与出发提醒的倒计时不变。
+     */
+    private fun updateStandby(now: Long) {
+        val atHome = startLabel == Places.Label.HOME && lastPlace == Places.Label.HOME
+        val quiet = departDet.walkMs(now) == 0L && now - departDet.lastStepAt >= STANDBY_QUIET_MS
+        val want = departPending() && !restored && atHome && now - startedAt >= STANDBY_AFTER_START_MS &&
+            (departDet.onPlaceWifi == true || quiet)
+        if (want != standby) setStandby(want, if (want) (if (departDet.onPlaceWifi == true) "wifi" else "still") else "moving")
+    }
+
+    private fun setStandby(on: Boolean, why: String) {
+        if (on == standby) return
+        standby = on
+        stats.standby(on, System.currentTimeMillis())
+        runCatching { TraceLog.setStandby(on) }
+        TraceLog.event("standby", "on" to on, "why" to why)
+        // 重新登记定位：进入待命降为网络定位；退出待命先开高精度，下一轮刷新再按当时需要调整
+        setPower(if (on) Power.LOW else Power.HIGH)
+    }
+
+    /** 人在出发地（家或公司）、尚未离开、连续连接同一 Wi-Fi 满 [PlaceWifi.NEED_MS]：为该 Wi-Fi 记一天（每趟至多一次） */
+    private fun observePlaceWifi(now: Long) {
+        if (wifiObserved || !departPending()) return
+        val w = wifiNow?.takeIf { it.on && wifiSince > 0L } ?: return
+        val label = startLabel?.takeIf { (it == Places.Label.HOME || it == Places.Label.WORK) && it == lastPlace } ?: return
+        if (now - wifiSince < PlaceWifi.NEED_MS || (w.bssidHash == null && w.ssidHash == null)) return
+        wifiObserved = true
+        PlaceWifi.observe(this, label, w.bssidHash, w.ssidHash)
+        TraceLog.event("place_wifi", "place" to label.name, "bh" to w.bssidHash)
+    }
+
+    // ---------- 在站等车（离开出发地后在首段上车站附近静止） ----------
+
+    /** 首段为公交、已离开出发地、步行已停止且在上车站附近：进入在站等车（等同走到站牌） */
+    private fun checkStopWait(leg: Leg, fresh: Location?, now: Long) {
+        if (nearSince != 0L || legIdx != 0 || boardedAt != 0L || departAt == 0L || leg.isMetroOnly() || fresh == null) return
+        val d = leg.candidates.mapNotNull { it.distanceFrom(fresh.latitude, fresh.longitude) }.minOrNull()
+        if (!StopWait.atStop(now, true, departDet.lastStepAt, departAt, d, fresh.accuracy)) return
+        nearSince = now
+        waitFix = Location(fresh); lastAtStopT = fresh.time; stepsAtStop = departDet.steps
+        TraceLog.event("stop_wait", "d" to d?.toInt(), "acc" to fresh.accuracy.toInt(),
+            "quietS" to (now - maxOf(departDet.lastStepAt, departAt)) / 1000)
+    }
+
+    /** 在站等车后随车离站：判定首段上车（见 [StopWait.leftStop]） */
+    private fun stopWaitLeft(loc: Location, spd: Float?, trusted: Boolean, strictOk: Boolean): Boolean {
+        val w = waitFix ?: return false
+        if (legIdx != 0 || boardedAt != 0L || riding || trip.legs[0].isMetroOnly()) return false
+        if (StopWait.stillAtStop(w.latitude, w.longitude, loc.latitude, loc.longitude, loc.accuracy)) {
+            if (loc.time >= lastAtStopT) { lastAtStopT = loc.time; stepsAtStop = departDet.steps }
+            if (loc.accuracy < w.accuracy) waitFix = Location(loc)
+            return false
+        }
+        if (!strictOk) return false
+        val dist = Geo.distanceM(w.latitude, w.longitude, loc.latitude, loc.longitude)
+        val stepsSince = if (stepsAtStop >= 0L && departDet.steps >= 0L) departDet.steps - stepsAtStop else null
+        val hasRoute = trip.legs[0].candidates.any { routes[it.lineId] != null }
+        val at = StopWait.leftStop(loc.time, spd, trusted, dist, lastAtStopT, stepsSince,
+            if (hasRoute) onRoute(loc, trip.legs[0]) else null) ?: return false
+        TraceLog.event("bus_board", "by" to "stop_leave", "spd" to spd, "distM" to dist.toInt(), "lastAtStop" to lastAtStopT,
+            "steps" to stepsSince, "at" to at)
+        speeds.clear(); routeHits.clear()
+        waitFix = null
+        onBoarded(manual = false, at = strictAt(at), source = "stop_leave")
+        return true
+    }
+
+    /** 行程结束时记一条资源统计：运行时长、定位请求与回调次数、主循环唤醒次数、离开出发地前的待命时长 */
+    private fun logTripStats() {
+        val now = System.currentTimeMillis()
+        TraceLog.event("trip_stats", "durS" to (now - startedAt) / 1000, "locReq" to stats.locRequests, "locFix" to stats.locFixes,
+            "wakes" to stats.wakes, "standbyS" to stats.standbyTotal(now) / 1000,
+            "preDepartS" to ((if (departAt > 0L) departAt else now) - startedAt).coerceAtLeast(0L) / 1000,
+            "departBy" to departBy.ifEmpty { null })
     }
 
     // ---------- 中断恢复：把进行到哪一段存下来，App 被杀/重开后接着跑 ----------
@@ -2058,6 +2243,7 @@ class CommuteService : Service() {
         listOf(LocationManager.NETWORK_PROVIDER, LocationManager.GPS_PROVIDER).forEach { pr ->
             runCatching {
                 if (!m.isProviderEnabled(pr)) return@runCatching
+                stats.locRequests++
                 m.getCurrentLocation(pr, null, mainExecutor) { l ->
                     if (l == null || !::trip.isInitialized || finishing) return@getCurrentLocation
                     onLocation(l); kick()
@@ -2074,6 +2260,7 @@ class CommuteService : Service() {
         listOf(LocationManager.NETWORK_PROVIDER, LocationManager.GPS_PROVIDER).forEach { pr ->
             runCatching {
                 if (!m.isProviderEnabled(pr)) return@runCatching
+                stats.locRequests++
                 m.getCurrentLocation(pr, null, mainExecutor) { l ->
                     if (l == null || !::trip.isInitialized) return@getCurrentLocation
                     onLocation(l)
@@ -2683,6 +2870,8 @@ class CommuteService : Service() {
     private fun onCell(s: CellSnap) {
         runCatching { devShadow.cell(s) }
         if (!::trip.isInitialized || tail || finishing) return
+        // 服务基站变化（首次读取不算），供离开出发地识别
+        if (s.recorded) { if (cellSeen && departAt == 0L) { departDet.cellChange(s.t); afterDepartInput() }; cellSeen = true }
         val l = tacLearner ?: MetroCells.load(this).also { tacLearner = it }
         if (l.migrated) {
             l.migrated = false
@@ -2838,6 +3027,8 @@ class CommuteService : Service() {
         if (!finishing && !tail) placeVotes()
         if (tail && !finishing) TraceLog.event("tail_end", "after" to (System.currentTimeMillis() - tailStart) / 1000)
         runCatching { devShadow.end() }
+        if (::trip.isInitialized && !finishing) runCatching { logTripStats() }
+        TraceLog.onStep = null; TraceLog.onWifi = null
         TraceLog.event("finish", "leg" to legIdx, "riding" to riding)
         TraceLog.stop()
         finishing = true

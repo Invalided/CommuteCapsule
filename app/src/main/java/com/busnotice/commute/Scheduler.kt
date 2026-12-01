@@ -197,6 +197,8 @@ class AlarmReceiver : BroadcastReceiver() {
                 OfficeWifi.clearOn(ctx, plan.id); OfficeWifi.clearLost(ctx, plan.id); OfficeWifi.unlisten(ctx)
                 TraceLog.event("leave_by_wifi")
                 log("leave_by_wifi", "walked" to walked, "sinceLostS" to (System.currentTimeMillis() - lost.first) / 1000)
+                // 离开时刻取首次发现出发地 Wi-Fi 断开的时刻，供行程记录「出门」节点使用
+                DepartStore.markLeave(ctx, plan.id, DepartDetector.BY_LEAVE_WIFI, lost.first)
                 Diag.mark(ctx, "出发地 Wi-Fi 断开并且走动了 ${walked.toInt()} 步，判断已离开，自动启动")
                 withContext(Dispatchers.Main) { start(ctx, plan) }
                 return
@@ -211,6 +213,7 @@ class AlarmReceiver : BroadcastReceiver() {
         log("loc", "d" to d?.toInt(), "acc" to loc?.accuracy?.toInt(), "p" to loc?.provider)
         if (d != null && d > plan.leaveRadiusM + slack) {
             OfficeWifi.clearLost(ctx, plan.id); OfficeWifi.unlisten(ctx)
+            DepartStore.markLeave(ctx, plan.id, DepartDetector.BY_LEAVE_LOC, loc?.time ?: System.currentTimeMillis())
             // 带上判断依据（距离 / 精度 / 半径 / 定位来源），误启动时能从行程记录里看出是哪个定位点惹的
             Diag.mark(ctx, "已离开出发地，自动启动（距 %d 米 · 精度 %d 米 · 半径 %d 米 · %s · %d 秒前）".format(
                 d.toInt(), loc?.accuracy?.toInt() ?: -1, plan.leaveRadiusM, loc?.provider ?: "?", (System.currentTimeMillis() - (loc?.time ?: 0L)) / 1000))

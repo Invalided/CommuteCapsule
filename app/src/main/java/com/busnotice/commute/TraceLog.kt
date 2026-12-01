@@ -39,12 +39,17 @@ import kotlin.math.sqrt
  *        三轴均值 ax ay az、重力向量均值 gx gy gz（离线投影到水平面看加减速），ts = 按传感器时间戳算的窗口结束时刻
  *  env   磁场 + 气压：每 2 秒一条。mm/msd = 磁场幅值均值/标准差（μT，列车牵引电机启停时会大幅波动），
  *        p = 气压均值（hPa，下扶梯约 −0.1 hPa/米、进出隧道有压力波）；手机没有对应传感器就不写那一项
- *  ev    状态：上车、换段、判断下车、提醒、手动结束等
+ *  step  计步芯片累计步数：n（开机以来累计）、ts（传感器时间），每 5 秒至多一条
+ *  wifi  Wi-Fi 连接状态：on（是否连接）、bh（BSSID 加盐哈希，无权限读取时为 null）、rssi（信号强度，dBm）；
+ *        只在连接状态或 BSSID 变化时记一条，不记 SSID、BSSID 明文
+ *  ev    状态：上车、换段、判断下车、提醒、离开出发地（depart）、行程统计（trip_stats）、手动结束等
  * 记录不按天数过期。当天落盘时每行单独加密（格式见 [RecordFormat]，读写经由 [TraceStore]）；
  * 此前日期的文件在后台整理为压缩块（[TraceStore.compactAll]），读取与导出时透明还原为原始各行，导出为明文。
  */
 object TraceLog {
     private const val CELL_EVERY_MS = 5_000L   // 地铁站间约 2 分钟，5 秒一查才不漏掉站台那一下的基站切换
+    /** 离开出发地前的低功耗待命：基站与 Wi-Fi 查询间隔 */
+    private const val CELL_STANDBY_MS = 15_000L
 
     private var writer: OutputStreamWriter? = null
     private var thread: HandlerThread? = null
@@ -60,6 +65,15 @@ object TraceLog {
     // 磁场 / 气压 2 秒窗口（只记录，暂不参与判断）
     private var mn = 0; private var msum = 0.0; private var msq = 0.0; private var pn = 0; private var psum = 0.0; private var envStart = 0L
     private const val LATENCY_US = 10_000_000   // 允许传感器攒 10 秒再报：息屏 doze 时数据也能到
+    /** 低功耗待命时加速度与重力的批量上报延迟：60 秒（计步不受影响，仍按 [LATENCY_US]） */
+    private const val STANDBY_LATENCY_US = 60_000_000
+    private var accS: Sensor? = null
+    private var gravS: Sensor? = null
+    private var magS: Sensor? = null
+    private var baroS: Sensor? = null
+
+    /** 是否处于低功耗待命（离开出发地前）：加速度批量上报、暂停磁场与气压、基站与 Wi-Fi 查询放慢 */
+    @Volatile var standby = false; private set
     private const val STEP_EVERY_MS = 5_000L   // 累计步数最短记录间隔
 
     // 最近约 15 分钟的窗口，给下车判断用
@@ -114,6 +128,19 @@ object TraceLog {
     /** 每次查基站（5 秒一次，不管变没变）都回调一次，给地铁进出站 / 基站学习用；在记录线程上调用 */
     @Volatile var onCell: ((CellSnap) -> Unit)? = null
 
+    /** 每写一条累计步数回调一次（传感器时间、累计步数），给离开出发地识别用；在记录线程上调用 */
+    @Volatile var onStep: ((Long, Long) -> Unit)? = null
+
+    /**
+     * Wi-Fi 连接状态（只在内存中传递）：[bssidHash]、[ssidHash] 为加盐哈希；[ssid] 为明文，仅供本机比对出发地 Wi-Fi，
+     * 不写入行程记录。
+     */
+    data class WifiSnap(val t: Long, val on: Boolean, val bssidHash: String?, val ssidHash: String?, val ssid: String?, val rssi: Int?)
+
+    /** Wi-Fi 连接状态变化时回调；在记录线程上调用 */
+    @Volatile var onWifi: ((WifiSnap) -> Unit)? = null
+    private var lastWifiKey: String? = null
+
     @Synchronized
     fun start(ctx: Context, tripId: String, tripName: String) {
         stop()
@@ -124,7 +151,7 @@ object TraceLog {
         writer = OutputStreamWriter(FileOutputStream(f, true), Charsets.UTF_8)
         val t = HandlerThread("trace").apply { start() }; thread = t
         h = Handler(t.looper)
-        lastCell = ""
+        lastCell = ""; lastWifiKey = null; standby = false
         write("ev", JSONObject().put("e", "start").put("trip", tripName))
         synchronized(this) { cellChanges.clear() }; cellSince = System.currentTimeMillis()
         h?.post(cellPoll)
@@ -133,11 +160,13 @@ object TraceLog {
         fun pick(type: Int) = sm?.getDefaultSensor(type, true) ?: sm?.getDefaultSensor(type)
         val s = pick(Sensor.TYPE_LINEAR_ACCELERATION) ?: pick(Sensor.TYPE_ACCELEROMETER)
         val g = pick(Sensor.TYPE_GRAVITY)
+        accS = s; gravS = g
         resetWin(); synchronized(recent) { recent.clear() }
         if (s != null) sm?.registerListener(accel, s, SensorManager.SENSOR_DELAY_NORMAL, LATENCY_US, h)
         if (g != null) sm?.registerListener(accel, g, SensorManager.SENSOR_DELAY_NORMAL, LATENCY_US, h)
         val mag = pick(Sensor.TYPE_MAGNETIC_FIELD)
         val baro = pick(Sensor.TYPE_PRESSURE)
+        magS = mag; baroS = baro
         resetEnv()
         if (mag != null) sm?.registerListener(env, mag, SensorManager.SENSOR_DELAY_NORMAL, LATENCY_US, h)
         if (baro != null) sm?.registerListener(env, baro, SensorManager.SENSOR_DELAY_NORMAL, LATENCY_US, h)
@@ -161,6 +190,7 @@ object TraceLog {
             if (stepLastN >= 0f && t - stepLastT < STEP_EVERY_MS) return
             stepLastT = t; stepLastN = n
             write("step", JSONObject().put("n", n.toLong()).put("ts", t))
+            onStep?.let { cb -> runCatching { cb(t, n.toLong()) } }
         }
         override fun onAccuracyChanged(s: Sensor?, a: Int) {}
     }
@@ -193,6 +223,27 @@ object TraceLog {
         override fun onAccuracyChanged(s: Sensor?, a: Int) {}
     }
 
+    /**
+     * 切换低功耗待命。待命时加速度与重力改为 60 秒批量上报（数据不丢，只是延后送达），暂停磁场与气压，
+     * 基站与 Wi-Fi 改为 15 秒一查；退出待命即恢复。计步不受影响。
+     */
+    @Synchronized
+    fun setStandby(on: Boolean) {
+        if (writer == null || on == standby) return
+        standby = on
+        val m = sm ?: return
+        runCatching { m.unregisterListener(accel) }
+        runCatching { m.unregisterListener(env) }
+        resetEnv()
+        val lat = if (on) STANDBY_LATENCY_US else LATENCY_US
+        accS?.let { m.registerListener(accel, it, SensorManager.SENSOR_DELAY_NORMAL, lat, h) }
+        gravS?.let { m.registerListener(accel, it, SensorManager.SENSOR_DELAY_NORMAL, lat, h) }
+        if (!on) {
+            magS?.let { m.registerListener(env, it, SensorManager.SENSOR_DELAY_NORMAL, LATENCY_US, h) }
+            baroS?.let { m.registerListener(env, it, SensorManager.SENSOR_DELAY_NORMAL, LATENCY_US, h) }
+        }
+    }
+
     @Synchronized
     fun stop() {
         if (writer == null) return
@@ -200,6 +251,7 @@ object TraceLog {
         runCatching { sm?.unregisterListener(accel) }
         runCatching { sm?.unregisterListener(env) }
         runCatching { sm?.unregisterListener(stepRec) }
+        accS = null; gravS = null; magS = null; baroS = null; standby = false
         h?.removeCallbacksAndMessages(null)
         thread?.quitSafely(); thread = null; h = null
         runCatching { writer?.close() }; writer = null
@@ -287,8 +339,35 @@ object TraceLog {
     private val cellPoll = object : Runnable {
         override fun run() {
             runCatching { readCell() }
-            h?.postDelayed(this, CELL_EVERY_MS)
+            runCatching { readWifi() }
+            h?.postDelayed(this, if (standby) CELL_STANDBY_MS else CELL_EVERY_MS)
         }
+    }
+
+    /** 读取当前 Wi-Fi 连接；连接状态或 BSSID 变化时记一条 wifi 并回调 [onWifi] */
+    @SuppressLint("MissingPermission")
+    private fun readWifi() {
+        val c = app ?: return
+        @Suppress("DEPRECATION")
+        val info = c.getSystemService(android.net.wifi.WifiManager::class.java)?.connectionInfo
+        @Suppress("DEPRECATION")
+        val on = info != null && info.networkId != -1
+        val salt = PlaceWifi.salt(c)
+        @Suppress("DEPRECATION")
+        val bssid = info?.bssid?.takeIf { on && WifiHash.validBssid(it) }
+        @Suppress("DEPRECATION")
+        val ssid = info?.ssid?.trim('"')?.takeIf { on && it.isNotEmpty() && it != "<unknown ssid>" }
+        val bh = bssid?.let { WifiHash.of(salt, it.lowercase()) }
+        val key = if (on) "on:${bh ?: "?"}" else "off"
+        if (key == lastWifiKey) return
+        lastWifiKey = key
+        @Suppress("DEPRECATION")
+        val rssi = info?.rssi?.takeIf { on && it in -127..0 }
+        val o = JSONObject().put("on", on)
+        if (on) { o.put("bh", bh ?: JSONObject.NULL); rssi?.let { o.put("rssi", it) } }
+        write("wifi", o)
+        val snap = WifiSnap(System.currentTimeMillis(), on, bh, ssid?.let { WifiHash.of(salt, "ssid:$it") }, ssid, rssi)
+        onWifi?.let { cb -> runCatching { cb(snap) } }
     }
 
     @SuppressLint("MissingPermission")
