@@ -124,8 +124,8 @@ fun ReviewScreen(onBack: () -> Unit) {
     var tab by remember { mutableStateOf(0) }
 
     GlassPage(title = "行程回放", onBack = onBack) {
-        if (daysByTrip == null) { item { Hint("正在读取记录…") }; return@GlassPage }
-        if (trip == null || day == null) { item { Hint("暂无行程记录。胶囊运行一次后，此处将显示当天的判定与提醒时刻。") }; return@GlassPage }
+        if (daysByTrip == null) { item { ReviewHint("正在读取记录…") }; return@GlassPage }
+        if (trip == null || day == null) { item { ReviewHint("暂无行程记录。胶囊运行一次后，此处将显示当天的判定与提醒时刻。") }; return@GlassPage }
         item {
             Row(Modifier.padding(vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 GlassChip(selected = tab == 0, onClick = { tab = 0 }, label = "当天")
@@ -147,7 +147,7 @@ fun ReviewScreen(onBack: () -> Unit) {
             }
         }
         val r = result
-        if (r == null) { item { Hint("正在计算，首次打开需重跑此前的记录…") }; return@GlassPage }
+        if (r == null) { item { ReviewHint("正在计算，首次打开需重跑此前的记录…") }; return@GlassPage }
         item {
             GlassCard(padding = 12.dp) {
                 TimelineRow(dark, Level.NONE, "出门", hm(r.startAt), "胶囊启动", null, false) {}
@@ -182,7 +182,7 @@ fun ReviewScreen(onBack: () -> Unit) {
             }
         }
         item {
-            Hint(
+            ReviewHint(
                 (if (r.hasTruth) "参考时刻由原始定位与基站记录推算，仅供对照，可能存在偏差。"
                 else "当天未识别出地下时段，暂无参考时刻。") +
                     (if (r.rerun) "「当前版本」为用此前的记录学习后，以当前版本的判定规则重跑当天的结果。" else "") +
@@ -220,7 +220,7 @@ private fun TimelineRow(
 }
 
 @Composable
-internal fun Hint(text: String) {
+internal fun ReviewHint(text: String) {
     val dark = isSystemInDarkTheme()
     Text(text, fontSize = 12.sp, color = Fuse.dim(dark), modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp))
 }

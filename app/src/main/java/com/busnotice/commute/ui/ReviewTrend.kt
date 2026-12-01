@@ -103,7 +103,7 @@ fun ReviewTrend(trips: List<Trip>, onOpenDay: (Trip, String) -> Unit) {
             METRICS.forEachIndexed { i, m -> GlassChip(selected = metric == i, onClick = { metric = i }, label = m.second) }
         }
         val map = data
-        if (map == null) { Hint("正在统计…"); return@Column }
+        if (map == null) { ReviewHint("正在统计…"); return@Column }
         val cur = allDays.take(span); val prev = allDays.drop(span)
         val now = stats(trips.flatMap { t -> cur.mapNotNull { cell(t, it) } }, alert)
         val before = stats(trips.flatMap { t -> prev.mapNotNull { cell(t, it) } }, alert)
@@ -175,7 +175,7 @@ fun ReviewTrend(trips: List<Trip>, onOpenDay: (Trip, String) -> Unit) {
                 }
             }
         }
-        Hint("绿色为准确，黄色为" + (if (alert) "过早" else "略有偏差") + "，红色为" + (if (alert) "晚到或未触发" else "偏差较大") +
+        ReviewHint("绿色为准确，黄色为" + (if (alert) "过早" else "略有偏差") + "，红色为" + (if (alert) "晚到或未触发" else "偏差较大") +
             "，灰色为无参考，空心为当天无记录。有反馈的节点以反馈为准。点按圆点可查看当天时间轴。")
     }
 }
