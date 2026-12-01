@@ -88,17 +88,28 @@ object TripReviewStore {
     }.getOrNull()
 
     /** 读取并计算一天的回放（含当前版本重跑）；无记录时返回 null。须在后台线程调用。 */
-    fun load(ctx: Context, trip: Trip, day: String): Day? {
+    fun load(ctx: Context, trip: Trip, day: String): Day? = compute(ctx, trip, day, cfg(ctx, trip), withRerun = true)
+
+    /**
+     * 近期汇总用：按日期批量计算，不做重跑（重跑需逐天回看历史，代价较高）。
+     * 返回日期 → 结果，无记录的日期不出现。须在后台线程调用。
+     */
+    fun period(ctx: Context, trip: Trip, days: Collection<String>): Map<String, Day> {
+        val have = days(ctx, trip).toSet()
+        val cfg = cfg(ctx, trip)
+        return days.filter { it in have }.mapNotNull { d -> runCatching { compute(ctx, trip, d, cfg, withRerun = false) }.getOrNull()?.let { d to it } }.toMap()
+    }
+
+    private fun compute(ctx: Context, trip: Trip, day: String, cfg: TruthCfg, withRerun: Boolean): Day? {
         val f = File(TraceStore.dir(ctx), day + suffix(trip))
         if (!f.exists()) return null
-        val ck = "${trip.id}|$day|${f.length()}"
+        val ck = "${trip.id}|$day|${f.length()}|$withRerun"
         cache[ck]?.let { return it }
         val rows = TripReview.parse(TraceStore.readLines(ctx, f))
         if (rows.isEmpty()) return null
-        val cfg = cfg(ctx, trip)
         val tr = runCatching { TripTruth.of(cfg, rows) }.getOrNull()
         val startAt = rows.firstOrNull { it.optString("k") == "ev" && it.optString("e") == "start" }?.getLong("t")
-        val re = rerun(ctx, trip, cfg, day, rows)
+        val re = if (withRerun) rerun(ctx, trip, cfg, day, rows) else null
         val nodes = TripReview.nodes(cfg, rows, tr).map { n -> re?.get(n.id)?.let { n.copy(rerunAt = it) } ?: n }
         return Day(day, startAt, tr?.v?.get("in"), tr?.v?.get("out"), nodes, tr != null, re != null).also { cache[ck] = it }
     }

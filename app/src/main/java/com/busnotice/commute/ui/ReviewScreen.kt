@@ -41,11 +41,11 @@ import java.time.LocalDate
 import java.time.ZoneId
 
 /** 提醒提前超过此分钟数视为过早，与离线成绩单一致 */
-private const val EARLY_MIN = 5.0
+internal const val EARLY_MIN = 5.0
 
-private enum class Level { GOOD, FAIR, BAD, NONE }
+internal enum class Level { GOOD, FAIR, BAD, NONE }
 
-private fun level(n: ReviewNode, rerun: Boolean = false): Level {
+internal fun level(n: ReviewNode, rerun: Boolean = false): Level {
     val d = if (rerun) n.rerunDeltaMin else n.deltaMin
     if ((if (rerun) n.rerunAt else n.phoneAt) == null) return if (n.alert && n.truthAt != null) Level.BAD else Level.NONE
     if (d == null) return Level.NONE
@@ -60,14 +60,14 @@ private fun level(n: ReviewNode, rerun: Boolean = false): Level {
     }
 }
 
-private fun levelColor(l: Level, dark: Boolean) = when (l) {
+internal fun levelColor(l: Level, dark: Boolean) = when (l) {
     Level.GOOD -> Fuse.BusGreen
     Level.FAIR -> Fuse.Amber
     Level.BAD -> Fuse.MetroRed
     Level.NONE -> Fuse.dim(dark).copy(alpha = 0.5f)
 }
 
-private fun fmtMin(x: Double) = if (x == Math.floor(x)) "%.0f".format(x) else "%.1f".format(x)
+internal fun fmtMin(x: Double) = if (x == Math.floor(x)) "%.0f".format(x) else "%.1f".format(x)
 
 private fun deltaText(n: ReviewNode, rerun: Boolean = false): String {
     val at = if (rerun) n.rerunAt else n.phoneAt
@@ -84,7 +84,7 @@ private fun deltaText(n: ReviewNode, rerun: Boolean = false): String {
 
 private fun hm(t: Long?) = t?.let { Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).toLocalTime().let { x -> "%02d:%02d".format(x.hour, x.minute) } } ?: "—"
 
-private fun dayLabel(day: String): String {
+internal fun dayLabel(day: String): String {
     val today = LocalDate.now()
     return when (day) {
         today.toString() -> "今天"
@@ -121,10 +121,21 @@ fun ReviewScreen(onBack: () -> Unit) {
     }
     var expanded by remember(trip?.id, day) { mutableStateOf<String?>(null) }
     var fbVer by remember { mutableStateOf(0) }
+    var tab by remember { mutableStateOf(0) }
 
     GlassPage(title = "行程回放", onBack = onBack) {
         if (daysByTrip == null) { item { Hint("正在读取记录…") }; return@GlassPage }
         if (trip == null || day == null) { item { Hint("暂无行程记录。胶囊运行一次后，此处将显示当天的判定与提醒时刻。") }; return@GlassPage }
+        item {
+            Row(Modifier.padding(vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                GlassChip(selected = tab == 0, onClick = { tab = 0 }, label = "当天")
+                GlassChip(selected = tab == 1, onClick = { tab = 1 }, label = "近期")
+            }
+        }
+        if (tab == 1) {
+            item { ReviewTrend(withData) { t, d -> tripId = t.id; dayPick = d; tab = 0 } }
+            return@GlassPage
+        }
         if (withData.size > 1) item {
             Row(Modifier.horizontalScroll(rememberScrollState()).padding(vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 withData.forEach { t -> GlassChip(selected = t.id == trip.id, onClick = { tripId = t.id; dayPick = null }, label = t.name) }
@@ -132,7 +143,7 @@ fun ReviewScreen(onBack: () -> Unit) {
         }
         item {
             Row(Modifier.horizontalScroll(rememberScrollState()).padding(vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                days.take(14).forEach { d -> GlassChip(selected = d == day, onClick = { dayPick = d }, label = dayLabel(d)) }
+                (days.take(14) + listOfNotNull(day.takeIf { it !in days.take(14) })).forEach { d -> GlassChip(selected = d == day, onClick = { dayPick = d }, label = dayLabel(d)) }
             }
         }
         val r = result
@@ -209,7 +220,7 @@ private fun TimelineRow(
 }
 
 @Composable
-private fun Hint(text: String) {
+internal fun Hint(text: String) {
     val dark = isSystemInDarkTheme()
     Text(text, fontSize = 12.sp, color = Fuse.dim(dark), modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp))
 }
