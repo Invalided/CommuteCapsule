@@ -50,12 +50,10 @@ fun phoneMarks(cfg: TruthCfg, rows: List<JSONObject>, T: Truth): Marks =
     TripReview.nodes(cfg, rows, T).associateTo(Marks()) { it.label to it.deltaMin }
 
 fun engineMarks(cfg: TruthCfg, evs: JSONArray, T: Truth): Marks {
-    val list = (0 until evs.length()).map { evs.getJSONObject(it) }
-    fun first(name: String, f: (JSONObject) -> Boolean = { true }) = list.firstOrNull { it.optString("e") == name && f(it) }
-    val m = Marks(); val mi = cfg.legs.indexOfFirst { it.metro }
-    m["地铁上车"] = mins(first("boarded") { it.optJSONObject("d")?.optString("by") == "metro" }?.optLong("at"), T.v["dep"])
-    m["换乘提醒"] = mins(if (mi > 0) T.v["xfer_arr"] else T.v["arr"], first("transfer_alert")?.t())
-    if (mi == 0) m["下车判定"] = mins(first("alight_detect")?.optLong("at"), T.v["arr"])
+    val r = TripReview.rerunTimes(evs); val m = Marks(); val mi = cfg.legs.indexOfFirst { it.metro }
+    m["地铁上车"] = mins(r["metro_board"], T.v["dep"])
+    m["换乘提醒"] = mins(if (mi > 0) T.v["xfer_arr"] else T.v["arr"], r["xfer_alert"])
+    if (mi == 0) m["下车判定"] = mins(r["alight"], T.v["arr"])
     return m
 }
 

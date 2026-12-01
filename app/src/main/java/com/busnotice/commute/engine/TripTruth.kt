@@ -1,5 +1,6 @@
 package com.busnotice.commute.engine
 
+import org.json.JSONArray
 import org.json.JSONObject
 import java.time.Instant
 import java.time.ZoneId
@@ -175,10 +176,17 @@ data class ReviewNode(
     val alert: Boolean,
     val phoneAt: Long?,
     val truthAt: Long?,
+    /** 当前版本重跑的判定时刻；未重跑或重跑未覆盖此节点时为 null */
+    val rerunAt: Long? = null,
 ) {
-    /** 偏差（分钟，保留一位小数）；任一时刻缺失时为 null */
-    val deltaMin: Double? get() {
-        val a = phoneAt; val b = truthAt
+    /** 手机当时的偏差（分钟，保留一位小数）；任一时刻缺失时为 null */
+    val deltaMin: Double? get() = delta(phoneAt)
+
+    /** 当前版本重跑的偏差 */
+    val rerunDeltaMin: Double? get() = delta(rerunAt)
+
+    private fun delta(a: Long?): Double? {
+        val b = truthAt
         if (a == null || b == null || a == 0L || b == 0L) return null
         val ms = if (alert) b - a else a - b
         return Math.round(ms / 6000.0) / 10.0
@@ -218,6 +226,17 @@ object TripReview {
             ReviewNode("alight", "下车判定", false, first("alight_detect")?.optLong("at"), v["arr"]),
             ReviewNode("bus_board", "公交上车", false, board(1), v["bus_board"]),
             ReviewNode("home_alert", "到家提醒", true, first("arrive_alert")?.getLong("t"), v["home_near"]),
+        )
+    }
+
+    /** 重跑引擎覆盖的节点：节点编号 → 判定时刻（地铁上车、换乘提醒、下车判定） */
+    fun rerunTimes(evs: JSONArray): Map<String, Long?> {
+        val list = (0 until evs.length()).map { evs.getJSONObject(it) }
+        fun first(name: String, f: (JSONObject) -> Boolean = { true }) = list.firstOrNull { it.optString("e") == name && f(it) }
+        return mapOf(
+            "metro_board" to first("boarded") { it.optJSONObject("d")?.optString("by") == "metro" }?.optLong("at"),
+            "xfer_alert" to first("transfer_alert")?.getLong("t"),
+            "alight" to first("alight_detect")?.optLong("at"),
         )
     }
 

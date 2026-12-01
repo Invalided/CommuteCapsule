@@ -1,8 +1,11 @@
 package com.busnotice.commute
 
 import android.content.Context
+import com.busnotice.commute.engine.LegSpec
 import com.busnotice.commute.engine.Point
+import com.busnotice.commute.engine.RerunHistory
 import com.busnotice.commute.engine.ReviewNode
+import com.busnotice.commute.engine.TripCfg
 import com.busnotice.commute.engine.TripReview
 import com.busnotice.commute.engine.TripTruth
 import com.busnotice.commute.engine.TruthCfg
@@ -24,7 +27,12 @@ object TripReviewStore {
         val nodes: List<ReviewNode>,
         /** 是否得到参考答案 */
         val hasTruth: Boolean,
+        /** 是否完成当前版本重跑 */
+        val rerun: Boolean,
     )
+
+    /** 进程内缓存：（行程、日期、记录文件长度）→ 结果；记录追加后自动失效 */
+    private val cache = java.util.concurrent.ConcurrentHashMap<String, Day>()
 
     private fun suffix(trip: Trip) = "_${trip.id.take(8)}.jsonl"
 
@@ -57,16 +65,42 @@ object TripReviewStore {
         )
     }
 
-    /** 读取并计算一天的回放；无记录时返回 null。须在后台线程调用。 */
+    /** 重跑所用的引擎配置，与在线判定一致：地铁段启用沿线 HMM，地面段启用卡尔曼滤波 */
+    private fun rerunCfg(ctx: Context, trip: Trip, truth: TruthCfg): TripCfg {
+        val learner = MetroCells.load(ctx)
+        val legs = trip.legs.mapIndexed { i, l -> LegSpec(l.isMetroOnly(), truth.legs[i].board, truth.legs[i].alight, l.rideMin * 60_000L) }
+        val learnPoint = if (legs.size > 1 && !legs[0].metro) legs[1].board else null
+        return TripCfg(truth.key, truth.fromHour, truth.toHour, legs, { learner.isMetroTac(it) }, learnPoint)
+    }
+
+    /**
+     * 用当前版本的判定引擎重跑当天：先按时间顺序用此前 [TraceStore.LEARN_DAYS] 天的记录学习，
+     * 与在线学习的范围一致，不使用当天及之后的记录。
+     */
+    private fun rerun(ctx: Context, trip: Trip, truth: TruthCfg, day: String, rows: List<org.json.JSONObject>): Map<String, Long?>? = runCatching {
+        val hist = RerunHistory(rerunCfg(ctx, trip, truth), hmm = true, kf = true, cell = false)
+        val from = java.time.LocalDate.parse(day).minusDays(TraceStore.LEARN_DAYS).toString()
+        days(ctx, trip).filter { it < day && it >= from }.sorted().forEach { d ->
+            val lines = TraceStore.readLines(ctx, File(TraceStore.dir(ctx), d + suffix(trip)))
+            hist.add(lines, TripReview.parse(lines))
+        }
+        hist.replay(rows)?.let { TripReview.rerunTimes(it) }
+    }.getOrNull()
+
+    /** 读取并计算一天的回放（含当前版本重跑）；无记录时返回 null。须在后台线程调用。 */
     fun load(ctx: Context, trip: Trip, day: String): Day? {
         val f = File(TraceStore.dir(ctx), day + suffix(trip))
         if (!f.exists()) return null
+        val ck = "${trip.id}|$day|${f.length()}"
+        cache[ck]?.let { return it }
         val rows = TripReview.parse(TraceStore.readLines(ctx, f))
         if (rows.isEmpty()) return null
         val cfg = cfg(ctx, trip)
         val tr = runCatching { TripTruth.of(cfg, rows) }.getOrNull()
         val startAt = rows.firstOrNull { it.optString("k") == "ev" && it.optString("e") == "start" }?.getLong("t")
-        return Day(day, startAt, tr?.v?.get("in"), tr?.v?.get("out"), TripReview.nodes(cfg, rows, tr), tr != null)
+        val re = rerun(ctx, trip, cfg, day, rows)
+        val nodes = TripReview.nodes(cfg, rows, tr).map { n -> re?.get(n.id)?.let { n.copy(rerunAt = it) } ?: n }
+        return Day(day, startAt, tr?.v?.get("in"), tr?.v?.get("out"), nodes, tr != null, re != null).also { cache[ck] = it }
     }
 }
 

@@ -45,9 +45,9 @@ private const val EARLY_MIN = 5.0
 
 private enum class Level { GOOD, FAIR, BAD, NONE }
 
-private fun level(n: ReviewNode): Level {
-    val d = n.deltaMin
-    if (n.phoneAt == null) return if (n.alert && n.truthAt != null) Level.BAD else Level.NONE
+private fun level(n: ReviewNode, rerun: Boolean = false): Level {
+    val d = if (rerun) n.rerunDeltaMin else n.deltaMin
+    if ((if (rerun) n.rerunAt else n.phoneAt) == null) return if (n.alert && n.truthAt != null) Level.BAD else Level.NONE
     if (d == null) return Level.NONE
     return if (n.alert) when {
         d < 0 -> Level.BAD
@@ -69,9 +69,10 @@ private fun levelColor(l: Level, dark: Boolean) = when (l) {
 
 private fun fmtMin(x: Double) = if (x == Math.floor(x)) "%.0f".format(x) else "%.1f".format(x)
 
-private fun deltaText(n: ReviewNode): String {
-    if (n.phoneAt == null) return if (n.alert) "未触发" else "未判定"
-    val d = n.deltaMin ?: return "无参考"
+private fun deltaText(n: ReviewNode, rerun: Boolean = false): String {
+    val at = if (rerun) n.rerunAt else n.phoneAt
+    if (at == null) return if (n.alert) "未触发" else "未判定"
+    val d = (if (rerun) n.rerunDeltaMin else n.deltaMin) ?: return "无参考"
     return if (n.alert) {
         if (d < 0) "晚到 ${fmtMin(-d)} 分" else "提前 ${fmtMin(d)} 分"
     } else when {
@@ -135,7 +136,7 @@ fun ReviewScreen(onBack: () -> Unit) {
             }
         }
         val r = result
-        if (r == null) { item { Hint("正在计算…") }; return@GlassPage }
+        if (r == null) { item { Hint("正在计算，首次打开需重跑此前的记录…") }; return@GlassPage }
         item {
             GlassCard(padding = 12.dp) {
                 TimelineRow(dark, Level.NONE, "出门", hm(r.startAt), "胶囊启动", null, false) {}
@@ -146,9 +147,13 @@ fun ReviewScreen(onBack: () -> Unit) {
                     val sub = buildString {
                         append("手机 ").append(hm(n.phoneAt))
                         if (n.truthAt != null) append(" · 参考 ").append(hm(n.truthAt))
+                        if (r.rerun && n.rerunAt != null) append(" · 重跑 ").append(hm(n.rerunAt))
                         if (fbLabel != null) append(" · 已反馈：").append(fbLabel)
                     }
-                    TimelineRow(dark, level(n), n.label, deltaText(n), sub, n, expanded == n.id) {
+                    // 重跑覆盖此节点且结果与手机当时不同时，在右侧第二行标出当前版本的偏差
+                    val re = if (r.rerun && n.rerunAt != null && n.rerunAt != n.phoneAt) n else null
+                    TimelineRow(dark, level(n), n.label, deltaText(n), sub, n, expanded == n.id,
+                        rerunValue = re?.let { "当前版本：" + deltaText(it, true) }, rerunLevel = re?.let { level(it, true) }) {
                         expanded = if (expanded == n.id) null else n.id
                     }
                     if (expanded == n.id) {
@@ -169,6 +174,7 @@ fun ReviewScreen(onBack: () -> Unit) {
             Hint(
                 (if (r.hasTruth) "参考时刻由原始定位与基站记录推算，仅供对照，可能存在偏差。"
                 else "当天未识别出地下时段，暂无参考时刻。") +
+                    (if (r.rerun) "「当前版本」为用此前的记录学习后，以当前版本的判定规则重跑当天的结果。" else "") +
                     "点按节点可逐项反馈，反馈仅用于评估判定准确度，不会修改行程设置。"
             )
         }
@@ -178,7 +184,8 @@ fun ReviewScreen(onBack: () -> Unit) {
 @Composable
 private fun TimelineRow(
     dark: Boolean, level: Level, label: String, value: String, sub: String,
-    node: ReviewNode?, expanded: Boolean, onClick: () -> Unit,
+    node: ReviewNode?, expanded: Boolean,
+    rerunValue: String? = null, rerunLevel: Level? = null, onClick: () -> Unit,
 ) {
     val m = Modifier.fillMaxWidth().let { if (node != null) it.clickable(onClick = onClick) else it }
     Row(m.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -189,8 +196,15 @@ private fun TimelineRow(
             Spacer(Modifier.height(2.dp))
             Text(sub, fontSize = 12.sp, color = Fuse.dim(dark))
         }
-        Text(value, fontSize = 14.sp, fontWeight = FontWeight.Medium,
-            color = if (level == Level.NONE) Fuse.dim(dark) else levelColor(level, dark))
+        Column(horizontalAlignment = Alignment.End) {
+            Text(value, fontSize = 14.sp, fontWeight = FontWeight.Medium,
+                color = if (level == Level.NONE) Fuse.dim(dark) else levelColor(level, dark))
+            if (rerunValue != null && rerunLevel != null) {
+                Spacer(Modifier.height(2.dp))
+                Text(rerunValue, fontSize = 12.sp,
+                    color = if (rerunLevel == Level.NONE) Fuse.dim(dark) else levelColor(rerunLevel, dark))
+            }
+        }
     }
 }
 
