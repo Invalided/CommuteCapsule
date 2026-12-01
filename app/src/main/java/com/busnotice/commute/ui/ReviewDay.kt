@@ -7,8 +7,6 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -203,7 +201,6 @@ private fun Timeline(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun Detail(r: TripReviewStore.Day, n: ReviewNode, fb: String?, dark: Boolean, onFeedback: (String?) -> Unit) {
     Column(
@@ -219,12 +216,24 @@ private fun Detail(r: TripReviewStore.Day, n: ReviewNode, fb: String?, dark: Boo
                 color = if (same || lv == Level.NONE) Fuse.dim(dark) else levelColor(lv, dark))
         }
         Spacer(Modifier.height(8.dp))
-        // 三个选项在窄屏上可能放不下一行，允许折行
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        // 时间轴行按内容的固有高度绘制竖线，折行布局的固有高度不可靠，故用紧凑选项保持单行
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             options(n.alert).forEach { (v, label) ->
                 // 再次点选已选项即撤回反馈
-                GlassChip(selected = fb == v, label = label, onClick = { onFeedback(if (fb == v) null else v) })
+                SmallChip(selected = fb == v, label = label, dark = dark) { onFeedback(if (fb == v) null else v) }
             }
         }
+    }
+}
+
+@Composable
+private fun SmallChip(selected: Boolean, label: String, dark: Boolean, onClick: () -> Unit) {
+    val bg = if (selected) Fuse.accent(dark) else Color.White.copy(alpha = if (dark) 0.08f else 0.6f)
+    Box(
+        Modifier.background(bg, CircleShape).border(1.dp, if (selected) Color.Transparent else Fuse.hairline(dark), CircleShape)
+            .clickable(onClick = onClick).padding(horizontal = 11.dp, vertical = 6.dp),
+    ) {
+        Text(label, fontSize = 13.sp, maxLines = 1, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+            color = if (selected) Fuse.onAccent(dark) else Fuse.ink(dark))
     }
 }
