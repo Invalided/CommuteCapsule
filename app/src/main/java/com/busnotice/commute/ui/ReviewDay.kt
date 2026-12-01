@@ -7,6 +7,8 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -201,6 +203,7 @@ private fun Timeline(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun Detail(r: TripReviewStore.Day, n: ReviewNode, fb: String?, dark: Boolean, onFeedback: (String?) -> Unit) {
     Column(
@@ -216,7 +219,8 @@ private fun Detail(r: TripReviewStore.Day, n: ReviewNode, fb: String?, dark: Boo
                 color = if (same || lv == Level.NONE) Fuse.dim(dark) else levelColor(lv, dark))
         }
         Spacer(Modifier.height(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        // 三个选项在窄屏上可能放不下一行，允许折行
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             options(n.alert).forEach { (v, label) ->
                 // 再次点选已选项即撤回反馈
                 GlassChip(selected = fb == v, label = label, onClick = { onFeedback(if (fb == v) null else v) })
