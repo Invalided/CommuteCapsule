@@ -277,11 +277,15 @@ private fun LegCard(
     val dark = isSystemInDarkTheme()
     val ink = Fuse.ink(dark)
     val dim = Fuse.dim(dark)
+    var confirmRemove by remember { mutableStateOf(false) }
+    if (confirmRemove) ConfirmDestructiveDialog("删除第 ${index + 1} 段？",
+        "此段的站点与换乘设置将一并移除。", "删除",
+        onConfirm = { confirmRemove = false; onRemove() }, onDismiss = { confirmRemove = false })
     GlassCard {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("第 ${index + 1} 段", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = ink,
                     modifier = Modifier.weight(1f))
-                IconButton(onClick = onRemove) { Icon(Icons.Default.Delete, "删除这段", tint = dim) }
+                IconButton(onClick = { confirmRemove = true }) { Icon(Icons.Default.Delete, "删除此段", tint = dim) }
             }
             if (index > 0) {
                 Stepper("从上一段下车走过来", leg.transferWalkMin, 0, 30) { onChange(leg.copy(transferWalkMin = it)) }

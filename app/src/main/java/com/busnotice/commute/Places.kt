@@ -454,9 +454,54 @@ object Places {
 
     fun bothConfirmed(ctx: Context) = Kind.values().all { confirmed(ctx, it) != null }
 
-    /** 清空自动学习的数据（投票、采样和采样快照）；手动设置的家 / 公司保留 */
+    private const val BACKUP_PREFS = "places_backup"
+    private const val BACKUP_SAMPLE_PREFS = "place_samples_backup"
+    private const val KEY_BACKUP_AT = "__backup_at"
+
+    private fun copyPrefs(from: android.content.SharedPreferences, to: android.content.SharedPreferences) {
+        val e = to.edit().clear()
+        from.all.forEach { (k, v) ->
+            when (v) {
+                is String -> e.putString(k, v)
+                is Int -> e.putInt(k, v)
+                is Long -> e.putLong(k, v)
+                is Float -> e.putFloat(k, v)
+                is Boolean -> e.putBoolean(k, v)
+                is Set<*> -> e.putStringSet(k, v.filterIsInstance<String>().toSet())
+            }
+        }
+        e.commit()
+    }
+
+    /** 最近一次重置前的备份时刻（0 = 无备份） */
+    fun backupAt(ctx: Context): Long =
+        ctx.getSharedPreferences(BACKUP_PREFS, Context.MODE_PRIVATE).getLong(KEY_BACKUP_AT, 0L)
+
+    /** 恢复最近一次重置前的备份；无备份时返回 false。恢复后备份保留，可重复恢复。 */
+    @Synchronized
+    fun restoreBackup(ctx: Context): Boolean {
+        val b = ctx.getSharedPreferences(BACKUP_PREFS, Context.MODE_PRIVATE)
+        if (b.getLong(KEY_BACKUP_AT, 0L) == 0L) return false
+        val sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        // 当前的手动设置优先：恢复只覆盖自动学习的数据
+        val keep = Kind.values().mapNotNull { k -> sp.getString(manualKey(k), null)?.let { manualKey(k) to it } }
+        copyPrefs(b, sp)
+        sp.edit().remove(KEY_BACKUP_AT).apply { keep.forEach { (k, v) -> putString(k, v) } }.commit()
+        copyPrefs(ctx.getSharedPreferences(BACKUP_SAMPLE_PREFS, Context.MODE_PRIVATE), ctx.getSharedPreferences(SAMPLE_PREFS, Context.MODE_PRIVATE))
+        cache = null; samplesCache = null; derivedCache = null; derivedBest = null; snapshotCache = null
+        return true
+    }
+
+    /**
+     * 清空自动学习的数据（投票、采样和采样快照）；手动设置的家 / 公司保留。
+     * 清空前将两份数据完整备份，可通过 [restoreBackup] 恢复（备份仅保留最近一次，恢复时保留当前的手动设置）。
+     */
     @Synchronized
     fun reset(ctx: Context) {
+        val sp0 = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val bk = ctx.getSharedPreferences(BACKUP_PREFS, Context.MODE_PRIVATE)
+        copyPrefs(sp0, bk); bk.edit().putLong(KEY_BACKUP_AT, System.currentTimeMillis()).commit()
+        copyPrefs(ctx.getSharedPreferences(SAMPLE_PREFS, Context.MODE_PRIVATE), ctx.getSharedPreferences(BACKUP_SAMPLE_PREFS, Context.MODE_PRIVATE))
         cache = mutableListOf(); samplesCache = mutableListOf(); derivedCache = null; derivedBest = null; snapshotCache = emptyMap()
         val sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val keep = Kind.values().mapNotNull { k -> sp.getString(manualKey(k), null)?.let { manualKey(k) to it } }
