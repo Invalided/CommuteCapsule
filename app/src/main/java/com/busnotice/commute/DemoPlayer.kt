@@ -134,7 +134,7 @@ object DemoPlayer {
         Alert(T0, "现在走 · $METRO", "步行约 3 分钟到${METRO_STOPS.first()} · 本趟约 4 分钟进站 · 下趟约 10 分钟", true),
         Alert(IN - 60, "快到 ${METRO_STOPS.first()} · $METRO 约2分", "步行约 1 分钟到${METRO_STOPS.first()} · 本趟约 2 分钟进站 · 下趟约 8 分钟", true),
         Alert(IN, "已进站 · $METRO", "本趟约 1 分钟进站 · 下趟约 7 分钟", true),
-        Alert(XFER - 90, "快到 ${METRO_STOPS.last()} · $BUS 约7分", "步行约 $WALK 分钟到${BUS_STOPS.first()} · 先在站内等，到点叫你"),
+        Alert(XFER - 90, "快到 ${METRO_STOPS.last()} · $BUS 约7分", "步行约 $WALK 分钟到${BUS_STOPS.first()} · 先在站内等候，到时提醒"),
         Alert(LEAVE, "现在走 · $BUS", "$BUS 4 分钟到 · 还有 2 站 · 步行 $WALK 分钟"),
         Alert(PROMPT, "快到 ${BUS_STOPS.last()} 了", "准备下车"),
     ) }
@@ -177,7 +177,7 @@ object DemoPlayer {
             }
             v < BUS_ARR - 30 -> snap(1, "现在走", "$BUS ${minsTo(v, BUS_ARR)} 分钟到 · 还有 ${maxOf(1, ceil(minsTo(v, BUS_ARR) / 2.5).toInt())} 站 · 步行 $walk 分钟",
                 Decision.Mode.LEAVE_NOW)
-            v < BUS_ARR -> snap(1, "车快到了", "$BUS 即将进站 · 你已到${BUS_STOPS.first()}", Decision.Mode.AT_STOP)
+            v < BUS_ARR -> snap(1, "车快到了", "$BUS 即将进站 · 已到达${BUS_STOPS.first()}", Decision.Mode.AT_STOP)
             v < TAP -> snap(1, "车到站了", "$BUS 已进站 · ${BUS_STOPS.first()}", Decision.Mode.AT_STOP)
             v < TAP + 30 -> snap(1, "已上车", "刷卡确认上车 · ${hms(TAP)}", null, riding = true, passed = 0, stops = BUS_STOPS)
             v < PROMPT -> {

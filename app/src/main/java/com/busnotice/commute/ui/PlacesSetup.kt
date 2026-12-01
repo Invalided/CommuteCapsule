@@ -79,7 +79,7 @@ private fun PlaceRow(kind: Places.Kind, name: String, ver: Int, onChanged: () ->
         Spacer(Modifier.height(10.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             PillButton(secondary = manual, onClick = { if (manual) confirmOverwrite = true else locate.start() }) {
-                Text(if (locate.busy) "定位中…" else if (manual) "重新设为当前位置" else "我现在在$name")
+                Text(if (locate.busy) "定位中…" else if (manual) "重新设为当前位置" else "设当前位置为$name")
             }
             if (manual) PillButton(secondary = true, onClick = { confirmClear = true }) {
                 Text("改为自动学习")

@@ -103,7 +103,7 @@ private fun copyOf(step: CoachStep) = when (step) {
     )
     CoachStep.PLACES -> CoachCopy(
         "家和公司",
-        "无需手动设置，App 将在约 3 天内自动识别。如需立即使用，可在「设置 → 家和公司」中点按「我现在在家」或「我现在在公司」。",
+        "无需手动设置，App 将在约 3 天内自动识别。如需立即使用，可在「设置 → 家和公司」中点按「设当前位置为家」或「设当前位置为公司」。",
     )
     CoachStep.CHECKS -> CoachCopy(
         "设置检查",

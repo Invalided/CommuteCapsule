@@ -80,7 +80,7 @@ fun TripEditor(
 ) {
     val ctx = LocalContext.current
     var pickTime by remember { mutableStateOf<Int?>(null) } // 0=开始 1=结束
-    // 「离开出发地才弹」和「把我现在的位置设为出发地」各自取当前位置
+    // 「离开出发地才弹」和「设当前位置为出发地」各自取当前位置
     val leaveLocate = rememberLocateAction("定位信号弱，到出发地再试") { l ->
         onChange(trip.copy(leaveLat = l.latitude, leaveLng = l.longitude, leaveRadiusM = 300))
     }
@@ -162,7 +162,7 @@ fun TripEditor(
                         Spacer(Modifier.height(10.dp))
                         PillButton(secondary = true, onClick = {
                             if (!locating) originLocate.start()
-                        }) { Text("把我现在的位置设为出发地") }
+                        }) { Text("设当前位置为出发地") }
                     } else {
                         Text("下班时间不固定时，可选择「离开出发地才弹」，在公司设置一次即可；也可在下拉快捷开关中添加「通勤胶囊」，出门时点按。",
                             fontSize = 12.sp, lineHeight = 17.sp, color = dim)
@@ -311,7 +311,7 @@ private fun LegCard(
                         .border(1.dp, Fuse.Amber.copy(alpha = 0.35f), FieldShape)
                         .padding(12.dp),
                 ) {
-                    Text("这一段里的线路是「二选一」：哪个先到提示哪个。它们上车站不同，如果你是先坐一个再换另一个，应该拆成两段。",
+                    Text("这一段里的线路是「二选一」：哪个先到提示哪个。它们上车站不同，若需先乘坐其中一条再换乘另一条，应拆分为两段。",
                         fontSize = 13.sp, lineHeight = 18.sp, color = ink)
                     Spacer(Modifier.height(8.dp))
                     PillButton(onClick = onSplit) { Text("拆成换乘（按上车站分段）") }
@@ -391,7 +391,7 @@ private fun LegCard(
                 learnedRide != null -> Text("实测通常坐 $learnedRide 分钟，推算时按实测来", fontSize = 12.sp, lineHeight = 17.sp,
                     color = noteColor)
                 route != null -> Text(route!!.let { r ->
-                    "自动：${r.stations.first().name} → ${r.stations.last().name}，共 ${r.hops} 站，约 ${(r.durSec + 59) / 60} 分钟；坐满 3 次后改用你的实测用时"
+                    "自动：${r.stations.first().name} → ${r.stations.last().name}，共 ${r.hops} 站，约 ${(r.durSec + 59) / 60} 分钟；乘坐满 3 次后改用实测用时"
                 }, fontSize = 12.sp, lineHeight = 17.sp, color = noteColor)
             }
     }

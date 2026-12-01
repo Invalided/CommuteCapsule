@@ -286,7 +286,7 @@ fun HomeScreen(
                         TripCard(
                             trip = com.busnotice.commute.MockSource.sampleTrip, running = false, dark = dark, sample = true,
                             onToggle = {}, onEdit = {
-                                scope.launch { snack.showSnackbar("这是演示行程，不会提醒；点「开始」看一遍演示回放，点「新建行程」建你自己的一条") }
+                                scope.launch { snack.showSnackbar("此为演示行程，不发送提醒；点按「开始」可观看演示回放，点按「新建行程」可建立自己的行程") }
                             },
                             onTest = {
                                 if (CommuteService.instance != null) {
@@ -510,7 +510,7 @@ private fun DemoDataNotice(dark: Boolean, onSwitch: () -> Unit, onLater: () -> U
             Text("当前是演示数据", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = ink)
         }
         Spacer(Modifier.height(4.dp))
-        Text("线路和站点来自虚构的「演示城市」，搜不到你所在城市。切换到「边用边学」后，查不到的线路可以直接记下名字，位置靠行程记录逐步学习。",
+        Text("线路和站点来自虚构的「演示城市」，无法搜索实际所在城市。切换到「边用边学」后，查不到的线路可以直接记下名字，位置靠行程记录逐步学习。",
             fontSize = 13.sp, lineHeight = 18.sp, color = Fuse.dim(dark))
         Spacer(Modifier.height(10.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

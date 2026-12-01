@@ -82,7 +82,7 @@ internal fun permChecks(ctx: Context, request: (Array<String>) -> Unit, changed:
 
     // ---------- 必需 ----------
     val fine = granted(ctx, Manifest.permission.ACCESS_FINE_LOCATION)
-    out += Perm(PermId.FINE, "精确定位", "算你走到车站要多久", fine, action = { request(locPair) })
+    out += Perm(PermId.FINE, "精确定位", "估算步行到车站所需时间", fine, action = { request(locPair) })
     val notif = notifyGranted(ctx)
     out += Perm(PermId.NOTIFY, "通知", "显示流体云胶囊", notif, action = {
         if (Build.VERSION.SDK_INT >= 33) request(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
@@ -128,7 +128,7 @@ internal fun permChecks(ctx: Context, request: (Array<String>) -> Unit, changed:
     }
 
     // ---------- 可选 ----------
-    out += Perm(PermId.ACTIVITY, "身体活动（计步）", "更快判断你下了车、开始走路；不开时按定位判断",
+    out += Perm(PermId.ACTIVITY, "身体活动（计步）", "更快判断下车与开始步行；未开启时按定位判断",
         granted(ctx, Manifest.permission.ACTIVITY_RECOGNITION), group = PermGroup.OPTIONAL,
         action = { request(arrayOf(Manifest.permission.ACTIVITY_RECOGNITION)) })
     out += Perm(PermId.NOTIF_LISTENER, "通知使用权", "读 NFC 交通卡刷卡和系统到站提醒，进出站时间更准；只看出行通知",
@@ -168,7 +168,7 @@ private fun lockedRecordsCheck(ctx: Context, changed: () -> Unit): Perm? {
         if (samplesLost) add("部分常去地点的原始采样")
     }.joinToString("和")
     return Perm(PermId.LOCKED, "无法读取的旧记录",
-        "系统清空了本机加密密钥，${what}已无法读取。行程、设置和学习结果不受影响；这些记录仍保留在本机，是否删除由你决定。",
+        "系统清空了本机加密密钥，${what}已无法读取。行程、设置和学习结果不受影响；这些记录仍保留在本机，是否删除由用户决定。",
         false, group = PermGroup.INFO, actionLabel = "删除无法读取的记录",
         confirm = "将删除${what}。这些记录已无法读取，删除后不影响行程、设置和学习结果。",
         action = {
