@@ -278,15 +278,192 @@ object TripReview {
         return hits.firstOrNull { tin == null || it >= tin }
     }
 
-    /** 各段上车、下车时刻与到达时刻，用于按实测时长绘制路线条；缺失的时刻为 null，不做推算 */
-    data class LegTimes(val board: List<Long?>, val alight: List<Long?>, val end: Long?, val busStop: Long?)
+    /**
+     * 各段上车、下车时刻与到达时刻，用于按实测时长绘制路线条；缺失的时刻为 null，不做推算。
+     * [alightBy] 与 [endBy] 为对应时刻的依据（见 [By]）；[endMissing] 为到达时刻缺失的原因（见 [Missing]），
+     * 原因为记录中断时 [cutAt] 为最后一条记录的时刻。
+     */
+    data class LegTimes(
+        val board: List<Long?>,
+        val alight: List<Long?>,
+        val end: Long?,
+        val busStop: Long?,
+        val alightBy: List<String?> = alight.map { null },
+        val endBy: String? = null,
+        val endMissing: String? = null,
+        val cutAt: Long? = null,
+    )
+
+    /** 下车与到达时刻的依据 */
+    object By {
+        /** 参考时刻：首次出现终点站基站 */
+        const val REF_ARR = "ref_arr"
+        /** 手机当时的下车判定 */
+        const val DETECT = "detect"
+        /** GPS 车速由行驶降至步行且此后不再回升，位置在下车站或换乘站附近 */
+        const val BUS_SPEED = "bus_speed"
+        /** 乘车期间记录中断，取恢复记录后首个位于换乘站附近的定位（实际下车不晚于此时刻） */
+        const val GAP_NEAR = "gap_near"
+        /** 按位置判定的乘车结束 */
+        const val RIDE_END = "ride_end"
+        /** 下车后定位持续停留于同一处（60 米内），取停留开始时刻 */
+        const val DWELL = "dwell"
+        /** 进入目的地（家或公司）范围；后缀为地点标签，如 place:WORK */
+        const val PLACE = "place"
+        /** 下车时已处于目的地范围内，到达取下车时刻；后缀同上 */
+        const val PLACE_AT_ALIGHT = "place_at_alight"
+        /** 在家或公司停留满 3 分钟的判定 */
+        const val PLACE_ARRIVE = "place_arrive"
+        /** 记录中断前定位已持续停留，取停留开始时刻 */
+        const val STILL = "still"
+    }
+
+    /** 到达时刻缺失的原因 */
+    object Missing {
+        /** 缺少最后一段的下车时刻 */
+        const val NO_ALIGHT = "no_alight"
+        /** 下车后记录中断（进程被系统结束等），未记录到达 */
+        const val CUT = "cut"
+        /** 下车后的记录时限内未检测到停留，也未进入家或公司范围 */
+        const val NO_STOP = "no_stop"
+    }
+
+    private val PLACE_LABELS = setOf("HOME", "WORK")
+    private val END_EVENTS = setOf("tail_end", "finish", "stop", "user_end")
+    /** 乘车结束后记录的最长时限，与在线记录一致 */
+    private const val TAIL_MS = 25 * MIN
+
+    private fun JSONObject.ft() = optLong("ft", getLong("t"))
+    private fun JSONObject.dist(p: Point) = Dist.m(getDouble("lat"), getDouble("lng"), p.lat, p.lng)
+
+    /**
+     * 公交下车时刻：[board] 之后、[until] 之前最后一条车速不低于 4 m/s 的 GPS 定位之后，
+     * 3 分钟内首条车速低于 2 m/s 的 GPS 定位（车辆停稳）。[near] 非空时该定位须在其 500 米以内。
+     * 窗口内没有行驶中的定位，或行驶后未见停稳时返回 null。
+     */
+    fun busAlight(rows: List<JSONObject>, board: Long, until: Long, near: Point?): Long? {
+        val g = rows.filter { it.optString("k") == "loc" && it.optString("p") == "gps" && it.has("spd") && !it.isNull("spd") &&
+            it.ft() > board && it.ft() <= until }.sortedBy { it.ft() }
+        val li = g.indexOfLast { it.getDouble("spd") >= 4.0 }
+        if (li < 0) return null
+        val lastMove = g[li].ft()
+        val stop = g.drop(li + 1).firstOrNull { it.ft() - lastMove <= 3 * MIN && it.getDouble("spd") < 2.0 } ?: return null
+        if (near != null && stop.dist(near) > 500.0) return null
+        return stop.ft()
+    }
+
+    /**
+     * 乘车期间记录或定位中断时的下车上限：[board] 之后首条精度 100 米以内、距 [near] 150 米以内的定位，
+     * 且其前一条精度 100 米以内的定位早于它 5 分钟以上（记录或定位中断）。无此情形返回 null。
+     */
+    fun nearAfterGap(rows: List<JSONObject>, board: Long, until: Long, near: Point): Long? {
+        val fx = rows.filter { it.optString("k") == "loc" && it.optDouble("acc", 9999.0) <= 100 }.sortedBy { it.ft() }
+        val i = fx.indexOfFirst { it.ft() > board && it.ft() <= until && it.dist(near) <= 150.0 }
+        if (i < 0) return null
+        val at = fx[i].ft()
+        val prev = fx.getOrNull(i - 1)?.ft() ?: return null
+        if (at - prev < 5 * MIN) return null
+        return at
+    }
+
+    /**
+     * [from] 至 [to] 之间最后一段持续步行（累计步数增速不低于每秒 0.8 步、持续 30 秒以上）的结束时刻；
+     * 无步数记录或无此段时返回 null。
+     */
+    fun walkEnd(rows: List<JSONObject>, from: Long, to: Long): Long? {
+        val st = rows.filter { it.optString("k") == "step" }.map { it.optLong("ts", it.getLong("t")) to it.optLong("n") }
+            .filter { it.first in (from - MIN)..to }.sortedBy { it.first }
+        var runStart: Long? = null; var best: Long? = null
+        for (i in 1 until st.size) {
+            val (t0, n0) = st[i - 1]; val (t1, n1) = st[i]
+            val dt = (t1 - t0) / 1000.0
+            if (dt > 0 && dt <= 120 && (n1 - n0) / dt >= 0.8) {
+                if (runStart == null) runStart = t0
+                if (t1 - runStart >= 30_000L && t1 >= from) best = t1
+            } else runStart = null
+        }
+        return best
+    }
+
+    /** 到达时刻、依据与缺失原因 */
+    data class Arrive(val at: Long?, val by: String?, val missing: String?, val cutAt: Long? = null)
+
+    /**
+     * 到达目的地的时刻（手机判定，无参考答案），[after] 为最后一段的下车时刻。依据按可靠程度：
+     *   1. 下车后的停留判定（tail_dwell）：其前 5 分钟定位的中心 60 米内、连续停留的最早定位；
+     *      此前 5 分钟内有在停留点附近结束的持续步行时，取步行结束时刻；
+     *   2. 进入目的地范围：下车前 3 分钟至记录结束间最后一次变为家或公司（且不是出发地 [origin]）的时刻，
+     *      早于下车时取下车时刻；
+     *   3. 在家或公司停留满 3 分钟的判定（place_arrive）；
+     *   4. 记录中断前定位已持续停留 2 分钟以上（60 米内、至少 3 个定位）：取停留开始时刻。
+     * 均不满足时返回缺失原因。
+     */
+    fun arrival(rows: List<JSONObject>, after: Long, origin: String?): Arrive {
+        val ev = rows.filter { it.optString("k") == "ev" }
+        val lastRow = rows.maxOfOrNull { it.getLong("t") } ?: after
+        val endEv = ev.firstOrNull { it.optString("e") in END_EVENTS && it.getLong("t") >= after }?.getLong("t")
+        val until = endEv ?: minOf(lastRow, after + TAIL_MS + 5 * MIN)
+        val fx = rows.filter { it.optString("k") == "loc" && it.optDouble("acc", 9999.0) <= 100 && it.ft() in after..until }.sortedBy { it.ft() }
+        fun trailing(to: Long, c: Point): Long? {
+            var at: Long? = null
+            for (f in fx.asReversed()) { if (f.ft() > to) continue; if (f.dist(c) <= 60.0) at = f.ft() else break }
+            return at
+        }
+        ev.firstOrNull { it.optString("e") == "tail_dwell" && it.getLong("t") in after..(until + 1_000) }?.getLong("t")?.let { d ->
+            val win = fx.filter { it.ft() in (d - 5 * MIN)..d }
+            if (win.size >= 2) {
+                val w = win.map { 1.0 / maxOf(it.optDouble("acc", 100.0), 10.0) }
+                val c = Point(win.indices.sumOf { win[it].getDouble("lat") * w[it] } / w.sum(), win.indices.sumOf { win[it].getDouble("lng") * w[it] } / w.sum())
+                trailing(d, c)?.let { t ->
+                    // 网络定位的跳动会截断连续停留；停留前最后一段持续步行在停留点附近结束时，取步行结束时刻
+                    val e = walkEnd(rows, after, t)?.takeIf { e -> e >= t - 5 * MIN &&
+                        fx.filter { Math.abs(it.ft() - e) <= MIN }.minByOrNull { Math.abs(it.ft() - e) }?.let { it.dist(c) <= 100.0 } == true }
+                    return Arrive(maxOf(e ?: t, after), By.DWELL, null)
+                }
+            }
+        }
+        val places = ev.filter { it.optString("e") == "place" && it.getLong("t") in (after - 3 * MIN)..until }
+        places.lastOrNull { val l = it.optString("label"); l in PLACE_LABELS && l != origin }?.let { p ->
+            val l = p.optString("label"); val t = p.getLong("t")
+            return if (t >= after) Arrive(t, By.PLACE + ":" + l, null) else Arrive(after, By.PLACE_AT_ALIGHT + ":" + l, null)
+        }
+        ev.firstOrNull { it.optString("e") == "place_arrive" && it.getLong("t") in after..until }?.let { return Arrive(it.getLong("t"), By.PLACE_ARRIVE, null) }
+        val cut = endEv == null && lastRow < after + TAIL_MS
+        if (cut) fx.lastOrNull()?.let { last ->
+            val c = Point(last.getDouble("lat"), last.getDouble("lng"))
+            val s = trailing(last.ft(), c)
+            if (s != null && last.ft() - s >= 2 * MIN && fx.count { it.ft() >= s } >= 3) return Arrive(s, By.STILL, null)
+        }
+        return if (cut) Arrive(null, null, Missing.CUT, lastRow) else Arrive(null, null, Missing.NO_STOP)
+    }
+
+    /** 第 [i] 段的下车时刻与依据，规则见 [legTimes] */
+    private fun alightOf(
+        i: Int, leg: TruthLeg, n: Int, mi: Int, v: Map<String, Long?>, board: List<Long?>, rideEnd: Long?,
+        rows: List<JSONObject>, phoneAlight: (Int) -> Long?, cfg: TruthCfg,
+    ): Pair<Long?, String?> {
+        if (i == mi) v["arr"]?.let { return it to By.REF_ARR }
+        phoneAlight(i)?.let { return it to By.DETECT }
+        if (leg.metro) return null to null
+        val b = board[i] ?: return null to null
+        val last = i == n - 1
+        val near = if (last) leg.alight else cfg.legs[i + 1].board ?: leg.alight
+        val nextIn = if (i + 1 == mi) v["in"]?.takeIf { it > b } else null
+        val until = if (last) (rideEnd?.takeIf { it > b } ?: (b + 90 * MIN)) + 10 * MIN
+            else nextIn ?: board[i + 1]?.takeIf { it > b } ?: (b + 90 * MIN)
+        busAlight(rows, b, until, near)?.let { return it to By.BUS_SPEED }
+        if (near != null) nearAfterGap(rows, b, until, near)?.let { return it to By.GAP_NEAR }
+        if (last) rideEnd?.takeIf { it > b }?.let { return it to By.RIDE_END }
+        return null to null
+    }
 
     /**
      * 由当天记录得出各段实测时刻：
      *   地铁段上车取参考的列车开出时刻，其次为手机判定；下车取参考的到站时刻，其次为下车判定；
-     *   与地铁段相邻的公交段上车取参考的公交上车时刻，其次为手机判定；下车取下车判定；
-     *   最后一段的下车时刻缺失时，取按位置判定的乘车结束时刻；
-     *   到达取参考的到家时刻，其次为进入家或公司的判定时刻。
+     *   与地铁段相邻的公交段上车取参考的公交上车时刻，其次为手机判定；
+     *   公交段下车取下车判定，其次为 GPS 车速降至步行的时刻（见 [busAlight]），
+     *   乘车期间记录中断时取恢复后首个换乘站附近的定位，最后一段再其次为按位置判定的乘车结束时刻；
+     *   到达见 [arrival]。
      * 时刻须依次递增，不满足的时刻视为缺失。
      */
     fun legTimes(cfg: TruthCfg, rows: List<JSONObject>, tr: Truth?): LegTimes {
@@ -308,26 +485,36 @@ object TripReview {
                 else -> phoneBoard(i)
             }
         }.toMutableList()
-        val alight = (0 until n).map { i -> if (i == mi) v["arr"] ?: phoneAlight(i) else phoneAlight(i) }.toMutableList()
+        val rideEnd = es.firstOrNull { it.optString("e") == "ride_end" && it.optString("by") == "loc" }?.getLong("t")
+        val alight = MutableList<Long?>(n) { null }
+        val alightBy = MutableList<String?>(n) { null }
+        for (i in 0 until n) {
+            val leg = cfg.legs[i]
+            val (t, by) = alightOf(i, leg, n, mi, v, board, rideEnd, rows, ::phoneAlight, cfg)
+            alight[i] = t; alightBy[i] = by
+        }
         if (n > 0 && alight[n - 1] == null) {
             val b = board[n - 1]
-            alight[n - 1] = es.firstOrNull { it.optString("e") == "ride_end" && it.optString("by") == "loc" && (b == null || it.getLong("t") > b) }
-                ?.getLong("t")
+            rideEnd?.takeIf { b == null || it > b }?.let { alight[n - 1] = it; alightBy[n - 1] = By.RIDE_END }
         }
-        val lastBoard = board.lastOrNull { it != null } ?: start
-        var end = v["home_near"] ?: es.firstOrNull { it.optString("e") == "place_arrive" && it.getLong("t") > lastBoard }?.getLong("t")
-        // 时刻须依次递增：出门 → 各段上车、下车 → 到达
+        // 时刻须依次递增：出门 → 各段上车、下车
         var last = start
         for (i in 0 until n) {
             board[i]?.let { if (it < last) board[i] = null else last = it }
-            alight[i]?.let { if (it <= last) alight[i] = null else last = it }
+            alight[i]?.let { if (it <= last) { alight[i] = null; alightBy[i] = null } else last = it }
         }
-        if (end != null && end <= last) end = null
+        val origin = es.firstOrNull { it.optString("e") == "place" && it.optString("label") in PLACE_LABELS }?.optString("label")
+        // 最后一段下车时刻缺失时，以参考出站时刻或乘车结束时刻作为到达判定的起点
+        val anchor = (if (n > 0) alight[n - 1] else null) ?: v["out"]?.takeIf { it > last }
+            ?: es.firstOrNull { it.optString("e") == "ride_end" && it.getLong("t") > last }?.getLong("t")
+        val arr = if (anchor == null) Arrive(null, null, Missing.NO_ALIGHT) else arrival(rows, anchor, origin)
+        val end = arr.at?.takeIf { it >= last }
         val busStop = if (busRef >= 0) board[busRef]?.let { b ->
             val prev = (0 until busRef).flatMap { listOf(board[it], alight[it]) }.lastOrNull { it != null } ?: start.takeIf { it > 0 }
             TripTruth.stopArrive(rows, b, prev)
         } else null
-        return LegTimes(board, alight, end, busStop)
+        return LegTimes(board, alight, end, busStop, alightBy, if (end != null) arr.by else null,
+            if (end == null) arr.missing ?: Missing.NO_STOP else null, if (end == null) arr.cutAt else null)
     }
 
     /** 重跑引擎覆盖的节点：节点编号 → 判定时刻（地铁上车、换乘提醒、下车判定） */

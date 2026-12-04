@@ -60,6 +60,31 @@ class ReviewScreenshotTest {
         hasTruth = true, rerun = true,
         legBoard = listOf(at(8, 24), at(8, 47)), legAlight = listOf(at(8, 41), at(9, 5)), endAt = at(9, 14),
         busStopAt = at(8, 45),
+        legAlightBy = listOf(TripReview.By.REF_ARR, TripReview.By.BUS_SPEED), endBy = TripReview.By.DWELL,
+    )
+
+    /** 公交换乘地铁的行程：公交下车由车速判定，到达由下车后的停留判定 */
+    private val transferTrip = Trip(
+        name = "上班", startMinute = 7 * 60 + 40,
+        legs = listOf(
+            Leg(listOf(Candidate(Candidate.Type.BUS, "K7", "望湖站", Double.NaN, Double.NaN)), rideMin = 15),
+            Leg(listOf(Candidate(Candidate.Type.METRO, "星河线", "云杉路", Double.NaN, Double.NaN)), rideMin = 16),
+        ),
+    )
+    private val transferData = TripReviewStore.Day(
+        day = day, startAt = at(7, 40), inAt = at(8, 30), outAt = at(8, 54),
+        departAt = at(7, 52), departBy = DepartDetector.BY_MOVE,
+        nodes = listOf(
+            ReviewNode("bus_board", "公交上车", false, at(8, 5), at(8, 4)),
+            ReviewNode("xfer_alert", "换乘提醒", true, at(8, 18), at(8, 21)),
+            ReviewNode(TripReview.TRAIN_ARR, "列车到站", true, at(8, 31), null),
+            ReviewNode("metro_board", "地铁上车", false, at(8, 33), at(8, 37)),
+            ReviewNode("arrive_alert", "到站提醒", true, at(8, 50), at(8, 53)),
+        ),
+        hasTruth = true, rerun = false,
+        legBoard = listOf(at(8, 4), at(8, 37)), legAlight = listOf(at(8, 21, 55), at(8, 53)), endAt = at(8, 58, 25),
+        busStopAt = at(7, 58),
+        legAlightBy = listOf(TripReview.By.BUS_SPEED, TripReview.By.REF_ARR), endBy = TripReview.By.DWELL,
     )
 
     /** 行程进行中：只发生到地铁上车，下车与到达尚未记录 */
@@ -69,14 +94,14 @@ class ReviewScreenshotTest {
         rerun = false, ended = false,
     )
 
-    private fun shoot(name: String, open: String?, fontScale: Float = 1f, d: TripReviewStore.Day = data, live: Boolean = false) =
+    private fun shoot(name: String, open: String?, fontScale: Float = 1f, d: TripReviewStore.Day = data, live: Boolean = false, t: Trip = trip) =
         captureRoboImage("build/outputs/roborazzi/$name.png") {
             val base = LocalDensity.current
             CompositionLocalProvider(LocalDensity provides Density(base.density, fontScale)) {
                 AppTheme {
                     var fb by remember { mutableStateOf(mapOf("xfer_alert" to ReviewFeedback.OK)) }
                     GlassPage(title = "行程回放", onBack = {}, actions = { GlassChip(selected = false, onClick = {}, label = "近期") }) {
-                        reviewDayItems(trip, d, listOf(trip, back), {}, { fb[it] }, { id, v -> fb = fb + (id to (v ?: "")) }, open, {},
+                        reviewDayItems(t, d, listOf(t, back), {}, { fb[it] }, { id, v -> fb = fb + (id to (v ?: "")) }, open, {},
                             onPickDay = {}, live = live, now = at(8, 31))
                     }
                 }
@@ -91,6 +116,15 @@ class ReviewScreenshotTest {
 
     /** 未识别离开出发地：「出门」取胶囊启动时刻并注明 */
     @Test fun dayNoDepart() = shoot("review_day_no_depart", null, d = data.copy(departAt = null, departBy = null))
+
+    /** 公交换乘地铁：各段下车与到达节点、末段步行，整趟时长超过 1 小时 */
+    @Test @Config(qualifiers = "w400dp-h1900dp-xxhdpi")
+    fun dayTransfer() = shoot("review_day_transfer", null, d = transferData, t = transferTrip)
+
+    /** 下车后记录中断：到达与整趟时长显示未知，并写明缺少的内容 */
+    @Test @Config(qualifiers = "w400dp-h1900dp-xxhdpi")
+    fun dayNoArrival() = shoot("review_day_no_arrival", null, d = transferData.copy(
+        endAt = null, endBy = null, endMissing = TripReview.Missing.CUT, cutAt = at(8, 53, 40)), t = transferTrip)
 
     @Test @Config(qualifiers = "w360dp-h1600dp-xxhdpi")
     fun dayLarge() = shoot("review_day_large", null, fontScale = 1.3f)

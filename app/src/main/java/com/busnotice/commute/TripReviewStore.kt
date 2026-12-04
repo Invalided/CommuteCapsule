@@ -41,6 +41,13 @@ object TripReviewStore {
         /** 识别出的离开出发地（出门）时刻与依据；未识别时为 null */
         val departAt: Long? = null,
         val departBy: String? = null,
+        /** 各段下车时刻的依据（[TripReview.By]），与 [legAlight] 一一对应 */
+        val legAlightBy: List<String?> = emptyList(),
+        /** 到达时刻的依据（[TripReview.By]）；到达缺失时为 null */
+        val endBy: String? = null,
+        /** 到达时刻缺失的原因（[TripReview.Missing]）与记录中断时最后一条记录的时刻 */
+        val endMissing: String? = null,
+        val cutAt: Long? = null,
     ) {
         /** 「出门」所用时刻：识别出的离开时刻，未识别时取胶囊启动时刻 */
         val leaveAt: Long? get() = departAt ?: startAt
@@ -56,6 +63,38 @@ object TripReviewStore {
         DepartDetector.BY_AWAY -> "启动时已不在出发地"
         else -> "离开出发地识别"
     }
+
+    /** 下车节点的说明文字；[last] 为最后一段 */
+    fun alightNote(by: String?, last: Boolean): String = when (by) {
+        TripReview.By.REF_ARR -> "参考时刻 · 由终点站基站推算"
+        TripReview.By.DETECT -> "手机判定"
+        TripReview.By.BUS_SPEED -> "依据：车速降至步行，位于" + (if (last) "下车站" else "换乘站") + "附近"
+        TripReview.By.GAP_NEAR -> "依据：乘车期间记录中断，取恢复后首个换乘站附近定位，实际下车不晚于此时刻"
+        TripReview.By.RIDE_END -> "依据：定位到达下车站附近"
+        else -> "下车时刻"
+    }
+
+    private fun placeName(by: String) = when (by.substringAfter(':', "")) { "HOME" -> "家"; "WORK" -> "公司"; else -> "目的地" }
+
+    /** 到达节点的说明文字：到达时刻均为手机判定，无参考时刻 */
+    fun endNote(by: String?): String = when {
+        by == TripReview.By.DWELL -> "依据：下车后定位停留于同一处 · 无参考"
+        by == TripReview.By.STILL -> "依据：记录中断前定位已停留，取停留开始时刻 · 无参考"
+        by == TripReview.By.PLACE_ARRIVE -> "依据：在家或公司停留满 3 分钟 · 无参考"
+        by?.startsWith(TripReview.By.PLACE_AT_ALIGHT) == true -> "依据：下车时已在${placeName(by)}范围内，取下车时刻 · 无参考"
+        by?.startsWith(TripReview.By.PLACE) == true -> "依据：进入${placeName(by)}范围 · 无参考"
+        else -> "到达目的地"
+    }
+
+    /** 到达时刻缺失时说明缺少什么 */
+    fun endMissingText(d: Day): String = when (d.endMissing) {
+        TripReview.Missing.CUT -> "下车后记录" + (d.cutAt?.let { "于 " + clock(it) + " " } ?: "") + "中断，未记录到达"
+        TripReview.Missing.NO_ALIGHT -> "缺少最后一段的下车时刻"
+        else -> "下车后未检测到停留，也未进入家或公司范围"
+    }
+
+    private fun clock(t: Long): String = java.time.Instant.ofEpochMilli(t).atZone(java.time.ZoneId.systemDefault()).toLocalTime()
+        .let { "%02d:%02d".format(it.hour, it.minute) }
 
     /** 当天记录中的离开出发地事件：取第一条（时刻, 依据） */
     fun departOf(rows: List<org.json.JSONObject>): Pair<Long, String>? =
@@ -151,6 +190,8 @@ object TripReviewStore {
         return Day(day, startAt, tr?.v?.get("in"), tr?.v?.get("out"), nodes, tr != null, re != null,
             legBoard = lt?.board.orEmpty(), legAlight = lt?.alight.orEmpty(), endAt = lt?.end, busStopAt = lt?.busStop, ended = ended,
             departAt = dep?.first, departBy = dep?.second,
+            legAlightBy = lt?.alightBy.orEmpty(), endBy = lt?.endBy,
+            endMissing = if (lt == null) TripReview.Missing.NO_ALIGHT else lt.endMissing, cutAt = lt?.cutAt,
         ).also { cache[ck] = it }
     }
 }

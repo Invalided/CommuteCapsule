@@ -76,6 +76,13 @@ private fun resultText(n: ReviewNode, rerun: Boolean): String {
     }
 }
 
+/** 行程段的交通方式名称，用于「上车」「下车」节点标题 */
+private fun legKind(l: com.busnotice.commute.Leg): String = when {
+    l.isMetroOnly() -> "地铁"
+    l.candidates.all { it.type == Candidate.Type.SHUTTLE } -> "班车"
+    else -> "公交"
+}
+
 /** 时间轴的一项：节点或仅有参考时刻的端点 */
 private class Entry(val at: Long?, val title: String, val node: ReviewNode?, val note: String? = null)
 
@@ -108,7 +115,7 @@ internal fun LazyListScope.reviewDayItems(
 ) {
     item { DayHeader(trip, r.day, tripsOnDay, onPickTrip, onPickDay) }
     if (trip.legs.isNotEmpty()) item { RouteBar(trip, r, live, now) }
-    item { Timeline(r, live, feedbackOf, onFeedback, expanded, onExpand) }
+    item { Timeline(trip, r, live, feedbackOf, onFeedback, expanded, onExpand) }
     item {
         ReviewHint(
             (if (live) "行程进行中，页面每 30 秒刷新一次，尚未发生的节点暂不显示。" else "") +
@@ -184,7 +191,8 @@ private fun RouteBar(trip: Trip, r: TripReviewStore.Day, live: Boolean, now: Lon
         val (head, sub) = when {
             live && start != null -> "进行中 · 已 ${durationText(now - start)}" to "${hm(start)} 出门"
             start != null && r.endAt != null -> "全程 ${durationText(r.endAt - start)}" to "${hm(start)} 出门 · ${hm(r.endAt)} 到达"
-            else -> "全程时长未知" to "未记录" + (if (start == null) "出门" else "到达") + "时刻"
+            start == null -> "全程时长未知" to "未记录出门时刻"
+            else -> "全程时长未知" to "未记录到达时刻：" + TripReviewStore.endMissingText(r)
         }
         Text(head, fontSize = 17.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(2.dp))
@@ -244,6 +252,7 @@ private fun RouteBar(trip: Trip, r: TripReviewStore.Day, live: Boolean, now: Lon
 
 @Composable
 private fun Timeline(
+    trip: Trip,
     r: TripReviewStore.Day,
     live: Boolean,
     feedbackOf: (String) -> String?,
@@ -260,7 +269,15 @@ private fun Timeline(
         r.nodes.filter { !live || it.phoneAt != null || it.truthAt != null }
             .forEach { n -> add(Entry(if (n.alert) n.phoneAt ?: n.truthAt else n.truthAt ?: n.phoneAt, n.label, n)) }
         if (r.outAt != null) add(Entry(r.outAt, "出地铁站", null, "参考时刻"))
-        if (r.endAt != null) add(Entry(r.endAt, "到达", null, "到达目的地"))
+        // 各段下车：已有「下车判定」节点的地铁段不重复列出
+        val legs = trip.legs
+        legs.forEachIndexed { i, l ->
+            val at = r.legAlight.getOrNull(i) ?: return@forEachIndexed
+            if (l.isMetroOnly() && r.nodes.any { it.id == "alight" }) return@forEachIndexed
+            add(Entry(at, legKind(l) + "下车", null, TripReviewStore.alightNote(r.legAlightBy.getOrNull(i), i == legs.lastIndex)))
+        }
+        if (r.endAt != null) add(Entry(r.endAt, "到达", null, TripReviewStore.endNote(r.endBy)))
+        else if (!live) add(Entry(null, "到达", null, "未知 · " + TripReviewStore.endMissingText(r)))
     }.sortedWith(compareBy(nullsLast()) { it.at })
     // 时刻列宽度随系统字号放大，避免大字号下时刻折行
     val timeW = 54.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
