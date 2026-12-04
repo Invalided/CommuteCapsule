@@ -202,7 +202,24 @@ data class ReviewNode(
     val truthAt: Long?,
     /** 当前版本重跑的判定时刻；未重跑或重跑未覆盖此节点时为 null */
     val rerunAt: Long? = null,
+    /** 公交上车影子判定（新规则）的回放结果；未回放（非公交上车节点或行程未结束）时为 null */
+    val shadow: BusBoardShadow.Outcome? = null,
+    /** 刷卡上车时刻，仅作新规则依据的对照；无刷卡记录时为 null */
+    val tapAt: Long? = null,
 ) {
+    /** 新规则判出的上车时刻 */
+    val shadowAt: Long? get() = shadow?.result?.at
+
+    /** 新规则相对参考时刻的误差（分钟，保留一位小数）；缺少参考时为 null */
+    val shadowDeltaMin: Double? get() = delta(shadowAt)
+
+    /** 新规则相对手机当时判定的差值（分钟，保留一位小数，负数为更早）；任一时刻缺失时为 null */
+    val shadowVsPhoneMin: Double? get() {
+        val a = shadowAt; val p = phoneAt
+        if (a == null || p == null || p == 0L) return null
+        return Math.round((a - p) / 6000.0) / 10.0
+    }
+
     /** 手机当时的偏差（分钟，保留一位小数）；任一时刻缺失时为 null */
     val deltaMin: Double? get() = delta(phoneAt)
 
@@ -526,6 +543,30 @@ object TripReview {
             "xfer_alert" to first("transfer_alert")?.getLong("t"),
             "alight" to first("alight_detect")?.optLong("at"),
         )
+    }
+
+    /**
+     * 公交上车节点的影子判定回放（见 [BusBoardShadow]），以及同一窗口内的刷卡上车时刻。
+     * 查找窗口与参考答案一致：公交接地铁时为进站前 60 分钟至进站，地铁接公交时为出站后 90 分钟；
+     * 无地铁段时为启动至手机判定后 60 分钟。行程中没有公交段时返回 null。
+     */
+    fun busShadow(cfg: TruthCfg, rows: List<JSONObject>, tr: Truth?, phoneAt: Long?): Pair<BusBoardShadow.Outcome, Long?>? {
+        if (rows.isEmpty()) return null
+        val n = cfg.legs.size
+        val mi = cfg.legs.indexOfFirst { it.metro }
+        val leg = when { mi > 0 -> mi - 1; mi == 0 && n > 1 -> 1; mi < 0 && n > 0 -> 0; else -> return null }
+        if (cfg.legs[leg].metro) return null
+        val v: Map<String, Long?> = tr?.v ?: emptyMap()
+        val start = rows.firstOrNull { it.optString("k") == "ev" && it.optString("e") == "start" }?.getLong("t") ?: rows.first().getLong("t")
+        val (from, until) = when {
+            mi > 0 -> v["in"]?.let { (it - 60 * MIN) to it } ?: (start to (phoneAt ?: start) + 60 * MIN)
+            mi == 0 -> (v["out"] ?: v["arr"] ?: phoneAt?.minus(30 * MIN) ?: start).let { it to it + 90 * MIN }
+            else -> start to (phoneAt ?: start) + 60 * MIN
+        }
+        val out = BusBoardShadow.locate(BusBoardShadow.input(rows), from, until, phoneAt?.takeIf { it in from..until }, cfg.legs[leg].board)
+        val tap = rows.firstOrNull { it.optString("k") == "ev" && it.optString("e") == "tap" && it.optString("as") == "BUS_BOARD" &&
+            it.getLong("t") in from..until }?.getLong("t")
+        return out to tap
     }
 
     /** 读取 JSONL 文本行，解析失败的行跳过，按时间排序 */

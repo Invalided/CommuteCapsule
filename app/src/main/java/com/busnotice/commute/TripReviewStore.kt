@@ -183,9 +183,14 @@ object TripReviewStore {
         val tr = runCatching { TripTruth.of(cfg, rows) }.getOrNull()
         val startAt = rows.firstOrNull { it.optString("k") == "ev" && it.optString("e") == "start" }?.getLong("t")
         val re = if (withRerun) rerun(ctx, trip, cfg, day, rows) else null
-        val nodes = TripReview.nodes(cfg, rows, tr).map { n -> re?.get(n.id)?.let { n.copy(rerunAt = it) } ?: n }
-        val lt = runCatching { TripReview.legTimes(cfg, rows, tr) }.getOrNull()
         val ended = rows.any { it.optString("k") == "ev" && it.optString("e") in END_EVENTS }
+        val nodes = TripReview.nodes(cfg, rows, tr).map { n -> re?.get(n.id)?.let { n.copy(rerunAt = it) } ?: n }.map { n ->
+            // 公交上车影子判定：行程结束后用原始记录重跑，只用于对照，不改变节点的判定与参考时刻
+            if (n.id != "bus_board" || !ended) n
+            else runCatching { TripReview.busShadow(cfg, rows, tr, n.phoneAt) }.getOrNull()
+                ?.let { (o, tap) -> n.copy(shadow = o, tapAt = tap) } ?: n
+        }
+        val lt = runCatching { TripReview.legTimes(cfg, rows, tr) }.getOrNull()
         val dep = departOf(rows)
         return Day(day, startAt, tr?.v?.get("in"), tr?.v?.get("out"), nodes, tr != null, re != null,
             legBoard = lt?.board.orEmpty(), legAlight = lt?.alight.orEmpty(), endAt = lt?.end, busStopAt = lt?.busStop, ended = ended,

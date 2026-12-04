@@ -32,6 +32,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.busnotice.commute.Candidate
+import com.busnotice.commute.ReviewShadow
 import com.busnotice.commute.Trip
 import com.busnotice.commute.TripReviewStore
 import com.busnotice.commute.engine.ReviewNode
@@ -310,6 +311,11 @@ private fun Timeline(
                         Spacer(Modifier.height(3.dp))
                         Text(sub, fontSize = 13.sp, color = if (lv == Level.NONE) Fuse.dim(dark) else levelColor(lv, dark))
                     }
+                    // 公交上车：新规则（影子判定）与现判定并列，仅供对照
+                    n?.let { ReviewShadow.line(it) }?.let { s ->
+                        Spacer(Modifier.height(2.dp))
+                        Text(s, fontSize = 13.sp, color = Fuse.dim(dark))
+                    }
                     if (open) Detail(r, n!!, fb, dark) { v -> onFeedback(n.id, v) }
                 }
             }
@@ -330,6 +336,10 @@ private fun Detail(r: TripReviewStore.Day, n: ReviewNode, fb: String?, dark: Boo
             Spacer(Modifier.height(4.dp))
             Text("当前版本重跑：" + if (same) "与当时一致" else resultText(n, true), fontSize = 12.sp,
                 color = if (same || lv == Level.NONE) Fuse.dim(dark) else levelColor(lv, dark))
+        }
+        ReviewShadow.note(n)?.let {
+            Spacer(Modifier.height(4.dp))
+            Text(it, fontSize = 12.sp, color = Fuse.dim(dark))
         }
         Spacer(Modifier.height(8.dp))
         // 三个选项等分宽度，文字过长时折为两行；行高取三者最大值，保证任何字号下文字完整

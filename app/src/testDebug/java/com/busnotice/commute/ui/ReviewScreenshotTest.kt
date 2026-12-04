@@ -13,6 +13,7 @@ import com.busnotice.commute.Leg
 import com.busnotice.commute.ReviewFeedback
 import com.busnotice.commute.Trip
 import com.busnotice.commute.TripReviewStore
+import com.busnotice.commute.engine.BusBoardShadow
 import com.busnotice.commute.engine.ReviewNode
 import com.busnotice.commute.engine.TripReview
 import com.github.takahirom.roborazzi.captureRoboImage
@@ -37,6 +38,10 @@ class ReviewScreenshotTest {
     private fun at(h: Int, m: Int, s: Int = 0) =
         LocalDate.parse(day).atTime(h, m, s).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
 
+    /** 公交上车影子判定（新规则）的虚构结果 */
+    private fun shadow(at: Long, anchor: Long) = BusBoardShadow.Outcome(
+        BusBoardShadow.Result(at, BusBoardShadow.BY_WALK_TURN, anchor, BusBoardShadow.ANCHOR_GPS, 22.0, 0.9, 6, 4.2, 40), null)
+
     private val trip = Trip(
         name = "上班", startMinute = 8 * 60,
         legs = listOf(
@@ -54,7 +59,7 @@ class ReviewScreenshotTest {
             ReviewNode("metro_board", "地铁上车", false, at(8, 25, 30), at(8, 24), rerunAt = at(8, 24, 20)),
             ReviewNode("xfer_alert", "换乘提醒", true, at(8, 39), at(8, 41)),
             ReviewNode("alight", "下车判定", false, at(8, 41, 10), at(8, 41)),
-            ReviewNode("bus_board", "公交上车", false, at(8, 47), null),
+            ReviewNode("bus_board", "公交上车", false, at(8, 47), null, shadow = shadow(at(8, 45, 52), at(8, 46, 40))),
             ReviewNode("home_alert", "到达提醒", true, at(9, 3), at(9, 4)),
         ),
         hasTruth = true, rerun = true,
@@ -75,7 +80,7 @@ class ReviewScreenshotTest {
         day = day, startAt = at(7, 40), inAt = at(8, 30), outAt = at(8, 54),
         departAt = at(7, 52), departBy = DepartDetector.BY_MOVE,
         nodes = listOf(
-            ReviewNode("bus_board", "公交上车", false, at(8, 5), at(8, 4)),
+            ReviewNode("bus_board", "公交上车", false, at(8, 5), at(8, 4), shadow = shadow(at(7, 58, 40), at(8, 4)), tapAt = at(7, 58, 31)),
             ReviewNode("xfer_alert", "换乘提醒", true, at(8, 18), at(8, 21)),
             ReviewNode(TripReview.TRAIN_ARR, "列车到站", true, at(8, 31), null),
             ReviewNode("metro_board", "地铁上车", false, at(8, 33), at(8, 37)),
@@ -124,7 +129,17 @@ class ReviewScreenshotTest {
     /** 下车后记录中断：到达与整趟时长显示未知，并写明缺少的内容 */
     @Test @Config(qualifiers = "w400dp-h1900dp-xxhdpi")
     fun dayNoArrival() = shoot("review_day_no_arrival", null, d = transferData.copy(
-        endAt = null, endBy = null, endMissing = TripReview.Missing.CUT, cutAt = at(8, 53, 40)), t = transferTrip)
+        endAt = null, endBy = null, endMissing = TripReview.Missing.CUT, cutAt = at(8, 53, 40),
+        nodes = transferData.nodes.map { if (it.id == "bus_board") it.copy(shadow = BusBoardShadow.Outcome(null, BusBoardShadow.MISS_ACTION), tapAt = null) else it }),
+        t = transferTrip)
+
+    /** 公交上车节点展开：新规则的依据与刷卡对照 */
+    @Test @Config(qualifiers = "w400dp-h1900dp-xxhdpi")
+    fun dayTransferBusExpanded() = shoot("review_day_transfer_bus", "bus_board", d = transferData, t = transferTrip)
+
+    /** 大字号（1.3 倍、宽 360dp）下的公交上车节点展开 */
+    @Test @Config(qualifiers = "w360dp-h2100dp-xxhdpi")
+    fun dayLargeTransferBusExpanded() = shoot("review_day_large_transfer_bus", "bus_board", fontScale = 1.3f, d = transferData, t = transferTrip)
 
     @Test @Config(qualifiers = "w360dp-h1600dp-xxhdpi")
     fun dayLarge() = shoot("review_day_large", null, fontScale = 1.3f)

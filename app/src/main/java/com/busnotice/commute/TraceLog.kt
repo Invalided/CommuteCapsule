@@ -107,6 +107,29 @@ object TraceLog {
 
     fun recentWindows(): List<AccMotion.Win> = synchronized(recent) { recent.toList() }
 
+    // 公交上车影子判定的输入（只读取已采集的数据，不新增传感器、不提高采样率）：
+    // 约 30 分钟的加速度汇总行（含重力均值）、磁场汇总行、累计步数与定位
+    private const val SHADOW_ROWS = 900
+    private const val SHADOW_STEPS = 600
+    private const val SHADOW_FIXES = 400
+    private val shadowAcc = ArrayDeque<com.busnotice.commute.engine.BusBoardShadow.Acc>()
+    private val shadowMag = ArrayDeque<com.busnotice.commute.engine.BusBoardShadow.Mag>()
+    private val shadowSteps = ArrayDeque<com.busnotice.commute.engine.BusBoardShadow.Step>()
+    private val shadowFixes = ArrayDeque<com.busnotice.commute.engine.BusBoardShadow.Fix>()
+
+    private fun <T> ArrayDeque<T>.push(x: T, max: Int) = synchronized(this) { addLast(x); while (size > max) removeFirst() }
+
+    /** 影子判定所需样本的快照 */
+    fun shadowInput(): com.busnotice.commute.engine.BusBoardShadow.Input = com.busnotice.commute.engine.BusBoardShadow.Input(
+        synchronized(shadowAcc) { shadowAcc.toList() }, synchronized(shadowSteps) { shadowSteps.toList() },
+        synchronized(shadowMag) { shadowMag.toList() }, synchronized(shadowFixes) { shadowFixes.toList() },
+    )
+
+    private fun clearShadow() {
+        synchronized(shadowAcc) { shadowAcc.clear() }; synchronized(shadowMag) { shadowMag.clear() }
+        synchronized(shadowSteps) { shadowSteps.clear() }; synchronized(shadowFixes) { shadowFixes.clear() }
+    }
+
     // 服务基站切换的时刻（最近 30 个）：坐地铁时列车在动 → 基站每一两分钟换一次；人不动 → 长时间不换。
     // 只在行程记录开着时更新（5 秒查一次）。
     private val cellChanges = ArrayDeque<Long>()
@@ -152,6 +175,7 @@ object TraceLog {
         val t = HandlerThread("trace").apply { start() }; thread = t
         h = Handler(t.looper)
         lastCell = ""; lastWifiKey = null; standby = false
+        clearShadow()
         write("ev", JSONObject().put("e", "start").put("trip", tripName))
         synchronized(this) { cellChanges.clear() }; cellSince = System.currentTimeMillis()
         h?.post(cellPoll)
@@ -190,6 +214,7 @@ object TraceLog {
             if (stepLastN >= 0f && t - stepLastT < STEP_EVERY_MS) return
             stepLastT = t; stepLastN = n
             write("step", JSONObject().put("n", n.toLong()).put("ts", t))
+            shadowSteps.push(com.busnotice.commute.engine.BusBoardShadow.Step(t, n.toLong()), SHADOW_STEPS)
             onStep?.let { cb -> runCatching { cb(t, n.toLong()) } }
         }
         override fun onAccuracyChanged(s: Sensor?, a: Int) {}
@@ -213,6 +238,7 @@ object TraceLog {
                     val sd = sqrt((msq / mn - mean * mean).coerceAtLeast(0.0))
                     o.put("mm", r(mean, 10.0)).put("msd", r(sd, 100.0))
                     synchronized(magRing) { magRing.addLast(t to sd); while (magRing.size > 150) magRing.removeFirst() }
+                    shadowMag.push(com.busnotice.commute.engine.BusBoardShadow.Mag(t, sd), SHADOW_ROWS)
                     magStopTick(t, sd)
                 }
                 if (pn > 0) o.put("p", r(psum / pn, 100.0))
@@ -272,6 +298,8 @@ object TraceLog {
             .put("acc", l.accuracy.toInt()).put("p", l.provider ?: "")
             .put("spd", if (l.hasSpeed()) r(l.speed.toDouble(), 10.0) else JSONObject.NULL)
             .put("ft", l.time))
+        shadowFixes.push(com.busnotice.commute.engine.BusBoardShadow.Fix(l.time, l.latitude, l.longitude, l.accuracy.toDouble(),
+            l.provider == android.location.LocationManager.GPS_PROVIDER, if (l.hasSpeed()) l.speed.toDouble() else null), SHADOW_FIXES)
     }
 
     private fun r(v: Double, f: Double) = Math.round(v * f) / f
@@ -310,6 +338,7 @@ object TraceLog {
             .put("ts", end)
         if (gn > 0) o.put("gx", r(gx / gn, 1000.0)).put("gy", r(gy / gn, 1000.0)).put("gz", r(gz / gn, 1000.0))
         write("acc", o)
+        if (gn > 0) shadowAcc.push(com.busnotice.commute.engine.BusBoardShadow.Acc(end, gx / gn, gy / gn, gz / gn, sd), SHADOW_ROWS)
         synchronized(recent) {
             recent.addLast(AccMotion.Win(end, mean, sd))
             while (recent.size > RECENT_MAX) recent.removeFirst()

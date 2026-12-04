@@ -13,6 +13,7 @@ import android.os.IBinder
 import android.os.PowerManager
 import android.os.Looper
 import android.util.Log
+import com.busnotice.commute.engine.BusBoardShadow
 import com.busnotice.commute.engine.Dist
 import com.busnotice.commute.engine.DistProfile
 import com.busnotice.commute.engine.Fix
@@ -150,6 +151,9 @@ class CommuteService : Service() {
         private const val TAG = "CommuteService"
         /** 预计这么久内到下一站就先显示「即将到」（基站采样约 30 秒 + 停站） */
         private const val METRO_SOON_MS = 40_000L
+        /** 影子判定：GPS 起步后等待传感器批量上报送达的时长；未见起步时自现有判定起的最长等待 */
+        private const val SHADOW_SETTLE_MS = 60_000L
+        private const val SHADOW_WAIT_MS = 20 * 60_000L
         private const val EXTRA_TRIP_ID = "tripId"
         private const val EXTRA_MANUAL = "manual"
         private const val EXTRA_RESTART = "restart"
@@ -595,6 +599,7 @@ class CommuteService : Service() {
 
     private fun undoBoard() {
         val b = boardSnap ?: return
+        shadowPending = null
         val src = boardSnapSource
         boardSnap = null; boardSnapSource = ""; undoUntil.value = 0L; undoAuto.value = false; pendingLearnLeg = -1
         legIdx = b.legIdx; boardedAt = b.boardedAt; riding = b.riding; stationAt = b.stationAt; stationByTap = b.stationByTap
@@ -639,6 +644,7 @@ class CommuteService : Service() {
             TraceLog.event("board_mismatch", "leg" to legIdx, "kind" to "manual_only", "n" to n)
         }
         if (!riding && !jumping) logBoardPoint(legIdx, at, manual)
+        if (!riding && !jumping) runCatching { shadowArm(legIdx, at) }
         if (manual) {
             if (legIdx >= trip.legs.size - 1 && riding) return
             boardSnap = BoardSnap(legIdx, boardedAt, riding, stationAt, stationByTap, alightAt, rideLearned, arriveAnchorAt, arriveAlertedAt,
@@ -690,6 +696,41 @@ class CommuteService : Service() {
         val dl = deadline(trip, false).coerceAtLeast(now + 20 * 60_000L)
         loop = scope.launch { runLoop(dl) }
         saveRun(dl)
+    }
+
+    // ---------- 公交上车影子判定（只记录 shadow_board 事件，不参与任何判定、提醒或阈值） ----------
+
+    /** 待写的影子判定：段序号、现有判定时刻、回溯下限、上车站坐标 */
+    private class ShadowPending(val leg: Int, val phoneAt: Long, val from: Long, val stop: Point?)
+    private var shadowPending: ShadowPending? = null
+
+    /** 公交段判定上车时登记；须在本段的 [boardedAt] 更新之前调用，此时它仍为上一段的上车时刻 */
+    private fun shadowArm(leg: Int, at: Long) {
+        val l = trip.legs.getOrNull(leg) ?: return
+        if (l.isMetroOnly()) return
+        if (shadowPending != null) shadowTick(System.currentTimeMillis(), force = true)
+        val from = if (leg == 0) startedAt else maxOf(boardedAt, alightAt, metroExitAt).takeIf { it > 0L } ?: startedAt
+        val stop = l.candidates.firstOrNull { it.hasCoord() }?.let { Point(it.lat, it.lng) }
+        shadowPending = ShadowPending(leg, at, minOf(from, at), stop)
+    }
+
+    /**
+     * 见到 GPS 持续起步并等待批量上报的传感器数据送达后写入影子判定；未见起步时，现有判定后 20 分钟以其为上限写入。
+     * [force] 为行程结束或下一段公交上车时立即写入。只读取内存中已有的样本。
+     */
+    private fun shadowTick(now: Long, force: Boolean = false) {
+        val p = shadowPending ?: return
+        val input = TraceLog.shadowInput()
+        val move = BusBoardShadow.gpsMove(input.fixes, p.from, now)
+        if (!force && !(move != null && now - move >= SHADOW_SETTLE_MS) && now - p.phoneAt < SHADOW_WAIT_MS) return
+        shadowPending = null
+        val o = BusBoardShadow.locate(input, p.from, now, p.phoneAt, p.stop)
+        val r = o.result
+        if (r == null) TraceLog.event("shadow_board", "leg" to p.leg, "phoneAt" to p.phoneAt, "miss" to o.miss)
+        else TraceLog.event("shadow_board", "leg" to p.leg, "at" to r.at, "by" to r.by, "anchor" to r.anchor, "anchorBy" to r.anchorBy,
+            "phoneAt" to p.phoneAt, "dS" to (r.at - p.phoneAt) / 1000, "turn" to Math.round(r.turnDeg * 10) / 10.0,
+            "step" to r.stepRate?.let { Math.round(it * 100) / 100.0 }, "n" to r.actions,
+            "msd" to r.magSd?.let { Math.round(it * 10) / 10.0 }, "stopM" to r.stopM)
     }
 
     /** 按位置跳段时连续补记的「上车」不是真实上车时刻，不记候选上车点 */
@@ -819,6 +860,7 @@ class CommuteService : Service() {
 
     /** 刷新一次，返回下次刷新的间隔 */
     private suspend fun tick(): Long {
+        runCatching { shadowTick(System.currentTimeMillis()) }
         if (tail) return tailTick(System.currentTimeMillis())
         updateStandby(System.currentTimeMillis())
         observePlaceWifi(System.currentTimeMillis())
@@ -3029,6 +3071,7 @@ class CommuteService : Service() {
         runCatching { devShadow.end() }
         if (::trip.isInitialized && !finishing) runCatching { logTripStats() }
         TraceLog.onStep = null; TraceLog.onWifi = null
+        runCatching { shadowTick(System.currentTimeMillis(), force = true) }
         TraceLog.event("finish", "leg" to legIdx, "riding" to riding)
         TraceLog.stop()
         finishing = true
