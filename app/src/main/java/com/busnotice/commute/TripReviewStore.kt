@@ -88,7 +88,7 @@ object TripReviewStore {
 
     /** 到达时刻缺失时说明缺少什么 */
     fun endMissingText(d: Day): String = when (d.endMissing) {
-        TripReview.Missing.CUT -> "下车后记录" + (d.cutAt?.let { "于 " + clock(it) + " " } ?: "") + "中断，未记录到达"
+        TripReview.Missing.CUT -> "下车后记录" + (d.cutAt?.let { "于 " + clock(it) + " " } ?: "") + "中断"
         TripReview.Missing.NO_ALIGHT -> "缺少最后一段的下车时刻"
         else -> "下车后未检测到停留，也未进入家或公司范围"
     }
