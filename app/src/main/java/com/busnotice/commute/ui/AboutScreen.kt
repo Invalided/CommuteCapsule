@@ -28,6 +28,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -218,7 +220,17 @@ fun AboutContent(
                         Text("测试版先提供新功能，稳定性低于正式版", fontSize = 12.sp, color = dim, modifier = Modifier.padding(top = 2.dp))
                     }
                     Spacer(Modifier.width(8.dp))
-                    Switch(checked = prerelease, onCheckedChange = onPrerelease)
+                    Switch(
+                        checked = prerelease, onCheckedChange = onPrerelease,
+                        colors = SwitchDefaults.colors(
+                            checkedTrackColor = if (dark) Fuse.Yellow else Fuse.Night,
+                            checkedThumbColor = if (dark) Fuse.Night else Color.White,
+                            checkedBorderColor = Color.Transparent,
+                            uncheckedTrackColor = Color(0x667F7F8C),
+                            uncheckedThumbColor = Color.White,
+                            uncheckedBorderColor = Color.Transparent,
+                        ),
+                    )
                 }
                 Divider(dark)
                 Row(Modifier.fillMaxWidth().clickable(onClick = onMode), verticalAlignment = Alignment.CenterVertically) {
@@ -242,16 +254,19 @@ fun AboutContent(
                 )
                 rows.forEachIndexed { i, (label, url) ->
                     if (i > 0) HorizontalDivider(thickness = 1.dp, color = Fuse.hairline(dark))
-                    Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text(label, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = ink)
-                            Text(url.removePrefix("https://").removeSuffix("/"), fontSize = 12.sp,
-                                color = if (dark) Color(0xFF8FB0FF) else BrandBlue, modifier = Modifier.padding(top = 3.dp))
+                    // 名称与操作同行，地址单独一行完整显示
+                    Column(Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(label, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = ink, modifier = Modifier.weight(1f))
+                            SmallPill("复制", dark) { onCopy(url) }
+                            Spacer(Modifier.width(6.dp))
+                            SmallPill("打开", dark) { onOpen(url) }
                         }
-                        Spacer(Modifier.width(8.dp))
-                        SmallPill("复制", dark) { onCopy(url) }
-                        Spacer(Modifier.width(6.dp))
-                        SmallPill("打开", dark) { onOpen(url) }
+                        Text(
+                            url.removePrefix("https://").removeSuffix("/"), fontSize = 11.sp,
+                            maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis,
+                            color = if (dark) Color(0xFF8FB0FF) else BrandBlue, modifier = Modifier.padding(top = 2.dp),
+                        )
                     }
                 }
             }
@@ -345,10 +360,10 @@ private fun UpdateStatus(ui: UpdateUi, checking: Boolean, dark: Boolean) {
 @Composable
 private fun SmallPill(text: String, dark: Boolean, onClick: () -> Unit) {
     Box(
-        Modifier.height(28.dp).clip(CircleShape).background(Color.White.copy(alpha = if (dark) 0.12f else 0.85f))
-            .clickable(role = Role.Button, onClick = onClick).padding(horizontal = 10.dp),
+        Modifier.height(24.dp).clip(CircleShape).background(Color.White.copy(alpha = if (dark) 0.12f else 0.85f))
+            .clickable(role = Role.Button, onClick = onClick).padding(horizontal = 8.dp),
         contentAlignment = Alignment.Center,
-    ) { Text(text, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = Fuse.ink(dark)) }
+    ) { Text(text, fontSize = 11.sp, fontWeight = FontWeight.Medium, color = Fuse.ink(dark)) }
 }
 
 @Composable
