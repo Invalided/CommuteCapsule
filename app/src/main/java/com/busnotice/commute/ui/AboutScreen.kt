@@ -108,11 +108,28 @@ fun AboutScreen(onBack: () -> Unit, autoCheck: Boolean = false) {
     var pre by remember { mutableStateOf(Updater.includePrerelease(ctx)) }
     var mode by remember { mutableStateOf(Updater.mode(ctx)) }
     var modeOpen by remember { mutableStateOf(false) }
-    val check: () -> Unit = { scope.launch { Updater.check(ctx, force = true) } }
+    // 检查通常在 1 秒内完成：按钮至少保持「正在检查…」0.6 秒，结束后以提示告知结果（有新版本时由更新对话框提示）
+    var busy by remember { mutableStateOf(false) }
+    val check: () -> Unit = {
+        if (!busy) scope.launch {
+            busy = true
+            val started = System.currentTimeMillis()
+            val r = Updater.check(ctx, force = true)
+            val rest = 600 - (System.currentTimeMillis() - started)
+            if (rest > 0) kotlinx.coroutines.delay(rest)
+            busy = false
+            val msg = when (r) {
+                is UpdateCheck.Result.UpToDate -> "已是最新版 v${info.versionName}"
+                is UpdateCheck.Result.Failed -> "检查失败，原因见更新卡片"
+                is UpdateCheck.Result.Available, null -> null
+            }
+            if (msg != null) Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show()
+        }
+    }
     LaunchedEffect(Unit) { if (autoCheck) check() }
 
     AboutContent(
-        info = info, ui = ui, checking = Updater.checking.value, prerelease = pre, mode = mode,
+        info = info, ui = ui, checking = busy || Updater.checking.value, prerelease = pre, mode = mode,
         onBack = onBack,
         onCheck = check,
         onPrerelease = { pre = it; Updater.setIncludePrerelease(ctx, it) },
