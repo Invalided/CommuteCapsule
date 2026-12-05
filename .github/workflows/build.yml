@@ -6,6 +6,15 @@ on:
     tags: ['v*.*.*', 'v*.*.*-*']
   pull_request:
   workflow_dispatch:
+    inputs:
+      version_name:
+        description: '测试构建的版本名（可选，如 0.5.0-test.1），仅用于手动构建，不发布 Release'
+        required: false
+        default: ''
+      version_code:
+        description: '测试构建的 versionCode（可选，配合版本名使用，须不低于设备已安装版本才能覆盖安装）'
+        required: false
+        default: ''
 
 permissions:
   contents: write
@@ -50,6 +59,11 @@ jobs:
             else
               V="$A.$B.$((C+1))-dev.${{ github.run_number }}"
             fi
+          fi
+          # 手动构建可指定版本名与 versionCode，用于验证低版本检测新版本等场景
+          if [[ -n "${{ inputs.version_name }}" && "$GITHUB_REF" != refs/tags/v* ]]; then
+            V="${{ inputs.version_name }}"
+            [[ -n "${{ inputs.version_code }}" ]] && echo "VERSION_CODE=${{ inputs.version_code }}" >> "$GITHUB_ENV"
           fi
           echo "VERSION_NAME=$V" >> "$GITHUB_ENV"
           echo "BUILD_DATE=$(date -u +%F)" >> "$GITHUB_ENV"

@@ -27,7 +27,8 @@ android {
             require(n.toInt() in 1..19) { "预发布序号须在 1–19 之间：$ver" }
             mapOf("alpha" to 0, "beta" to 20, "rc" to 60).getValue(kind) + n.toInt()
         } ?: if (pre.isEmpty()) 99 else 0
-        versionCode = (vMaj.toInt() * 10000 + vMin.toInt() * 100 + vPat.toInt()) * 100 + stage
+        versionCode = System.getenv("VERSION_CODE")?.toIntOrNull()
+            ?: ((vMaj.toInt() * 10000 + vMin.toInt() * 100 + vPat.toInt()) * 100 + stage)
         versionName = ver
         // 检查更新用的仓库（owner/name）：CI 里自动取当前仓库，本地构建为空 = 不检查
         buildConfigField("String", "UPDATE_REPO", "\"" + (System.getenv("GITHUB_REPOSITORY") ?: "") + "\"")
