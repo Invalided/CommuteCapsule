@@ -52,6 +52,7 @@ jobs:
             fi
           fi
           echo "VERSION_NAME=$V" >> "$GITHUB_ENV"
+          echo "BUILD_DATE=$(date -u +%F)" >> "$GITHUB_ENV"
           echo "PRERELEASE=$PRE" >> "$GITHUB_ENV"
           echo "版本 $V（测试版：$PRE）"
 
@@ -76,6 +77,12 @@ jobs:
         run: |
           set -o pipefail
           gradle --no-daemon assembleRelease testReleaseUnitTest lintRelease 2>&1 | tee "$RUNNER_TEMP/build.log"
+
+      # 界面截图（Robolectric + Roborazzi），用于与设计稿对照；输出到 app/build/outputs/roborazzi
+      - name: Screenshots
+        run: |
+          set -o pipefail
+          gradle --no-daemon testDebugUnitTest --tests 'com.busnotice.commute.ui.*ScreenshotTest' 2>&1 | tee -a "$RUNNER_TEMP/build.log"
 
       # 构建或测试失败时：把编译错误和失败用例单独列出，并写入运行摘要
       - name: Report build failures
@@ -104,6 +111,13 @@ jobs:
         with:
           name: CommuteCapsule-${{ env.VERSION_NAME }}
           path: CommuteCapsule-${{ env.VERSION_NAME }}.apk
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshots-${{ env.VERSION_NAME }}
+          path: app/build/outputs/roborazzi/
+          if-no-files-found: ignore
 
       - uses: actions/upload-artifact@v4
         with:
@@ -139,3 +153,12 @@ jobs:
             CommuteCapsule-${{ env.VERSION_NAME }}-mapping.txt
           prerelease: ${{ env.PRERELEASE == 'true' }}
           make_latest: ${{ env.PRERELEASE != 'true' }}
+
+      # jsDelivr 镜像：把最新正式版与测试版的安装包、版本文件（含 SHA-256）写入 dist 分支并刷新 CDN 缓存，
+      # 供无法访问 GitHub 的网络检查与下载更新；镜像失败不影响已完成的发版
+      - name: Publish jsDelivr mirror
+        if: startsWith(github.ref, 'refs/tags/v')
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/publish_dist.py

@@ -12,7 +12,7 @@ import androidx.compose.ui.unit.sp
 import com.busnotice.commute.Places
 import com.busnotice.commute.Transit
 
-/** 设置：家和公司、线路数据、行程回放、设置检查、首次引导、系统备份、迁移、更新、学习数据 */
+/** 设置：家和公司、线路数据、行程回放、设置检查、首次引导、系统备份、迁移、更新（入口在「关于」页）、学习数据 */
 @Composable
 fun SettingsScreen(
     onBack: () -> Unit,
@@ -21,6 +21,7 @@ fun SettingsScreen(
     onImport: (() -> Unit)? = null,
     onRoutes: (() -> Unit)? = null,
     onReview: (() -> Unit)? = null,
+    onAbout: (() -> Unit)? = null,
 ) {
     val ctx = LocalContext.current
     val dark = isSystemInDarkTheme()
@@ -97,19 +98,11 @@ fun SettingsScreen(
                     " 导入之前的数据；导入后 7 天内可撤销一次",
                 onClick = { undoOpen = true })
         }
-        sectionHeader("更新")
-        item {
-            var preOn by remember { mutableStateOf(com.busnotice.commute.Updater.includePrerelease(ctx)) }
-            GlassRow(
-                headline = "接收测试版更新",
-                supporting = "测试版可能不稳定",
-                onClick = { preOn = !preOn; com.busnotice.commute.Updater.setIncludePrerelease(ctx, preOn) },
-                trailing = {
-                    androidx.compose.material3.Switch(checked = preOn, onCheckedChange = {
-                        preOn = it; com.busnotice.commute.Updater.setIncludePrerelease(ctx, it)
-                    })
-                },
-            )
+        if (onAbout != null) {
+            sectionHeader("更新")
+            item {
+                GlassRow(headline = "关于", supporting = "版本信息、检查更新、接收测试版更新、更新来源与仓库地址", onClick = onAbout)
+            }
         }
         sectionHeader("学习数据")
         item {

@@ -93,7 +93,7 @@ import kotlinx.coroutines.withContext
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
-    resumeTick: Int, onNew: () -> Unit, onEdit: (Trip) -> Unit, onSettings: () -> Unit = {},
+    resumeTick: Int, onNew: () -> Unit, onEdit: (Trip) -> Unit, onSettings: () -> Unit = {}, onAbout: () -> Unit = {},
     onImport: () -> Unit = {},
 ) {
     val ctx = LocalContext.current
@@ -238,7 +238,7 @@ fun HomeScreen(
                             ) {
                                 DropdownMenuItem(
                                     text = { Text("v${com.busnotice.commute.Updater.currentName(ctx)} · 检查更新") },
-                                    onClick = { menuOpen = false; com.busnotice.commute.Updater.force.intValue++ },
+                                    onClick = { menuOpen = false; onAbout() },
                                 )
                                 if (days > 0) DropdownMenuItem(
                                     text = { Text("导出行程记录（${days} 天）") },

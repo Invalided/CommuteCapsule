@@ -38,6 +38,7 @@ sealed interface Screen {
     data object Checks : Screen
     data object Routes : Screen
     data object Review : Screen
+    data class About(val back: Screen, val autoCheck: Boolean = false) : Screen
 }
 
 @Composable
@@ -92,6 +93,7 @@ fun App(resumeTick: Int) {
             Screen.Checks -> screen = Screen.Settings
             Screen.Routes -> screen = Screen.Settings
             Screen.Review -> screen = Screen.Settings
+            is Screen.About -> screen = (screen as Screen.About).back
             else -> screen = Screen.Edit
         }
     }
@@ -104,6 +106,7 @@ fun App(resumeTick: Int) {
                     onNew = { openEditor(Trip(legs = listOf(Leg(emptyList())))) },
                     onEdit = { openEditor(it) },
                     onSettings = { screen = Screen.Settings },
+                    onAbout = { screen = Screen.About(Screen.Home, autoCheck = true) },
                     onImport = { openImport(false) },
                 )
                 Screen.Settings -> SettingsScreen(
@@ -111,12 +114,14 @@ fun App(resumeTick: Int) {
                     onChecks = { screen = Screen.Checks },
                     onRoutes = { screen = Screen.Routes },
                     onReview = { screen = Screen.Review },
+                    onAbout = { screen = Screen.About(Screen.Settings) },
                     onOnboarding = {
                         OnboardingState.replay(ctx); coachStep = OnboardingState.step(ctx); coachOn = true; screen = Screen.Home
                     },
                     onImport = { openImport(false) },
                 )
                 Screen.Checks -> SetupScreen(resumeTick) { screen = Screen.Settings }
+                is Screen.About -> AboutScreen(onBack = { screen = s.back }, autoCheck = s.autoCheck)
                 Screen.Routes -> RouteBookScreen { screen = Screen.Settings }
                 Screen.Review -> ReviewScreen { screen = Screen.Settings }
                 Screen.Edit -> TripEditor(

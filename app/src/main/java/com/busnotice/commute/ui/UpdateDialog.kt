@@ -26,40 +26,35 @@ import com.busnotice.commute.Updater
 import kotlinx.coroutines.launch
 import java.io.File
 
-/** 打开 App 时检查新版本，有就弹窗；tick 变化（回到前台）时再查一次（3 小时节流） */
+/**
+ * 新版本提示：打开 App 与回到前台时静默检查（15 分钟节流，失败不打扰）；
+ * 发现新版本或「关于」页检查到新版本时（[Updater.pending] 非空）弹出。
+ */
 @Composable
 fun UpdateDialog(tick: Int) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    var rel by remember { mutableStateOf<Updater.Release?>(null) }
-    var progress by remember { mutableFloatStateOf(-1f) }
-    var file by remember { mutableStateOf<File?>(null) }
-    var error by remember { mutableStateOf(false) }
-    var waitPerm by remember { mutableStateOf(false) }
+    val r = Updater.pending.value
+    var progress by remember(r) { mutableFloatStateOf(-1f) }
+    var file by remember(r) { mutableStateOf<File?>(null) }
+    var error by remember(r) { mutableStateOf<String?>(null) }
+    var waitPerm by remember(r) { mutableStateOf(false) }
 
-    LaunchedEffect(tick) { if (rel == null) rel = Updater.check(ctx) }
-    val forced = Updater.force.intValue
-    LaunchedEffect(forced) {
-        if (forced == 0) return@LaunchedEffect
-        rel = Updater.check(ctx, force = true)
-        if (rel == null) android.widget.Toast.makeText(ctx,
-            if (Updater.lastOk) "已经是最新版 v${Updater.currentName(ctx)}" else "连不上 GitHub，稍后再试",
-            android.widget.Toast.LENGTH_SHORT).show()
-    }
+    LaunchedEffect(tick) { if (Updater.pending.value == null) Updater.check(ctx) }
     // 去设置里打开「安装未知应用」后回来，自动接着安装
     LaunchedEffect(tick) { if (waitPerm) file?.let { waitPerm = !Updater.install(ctx, it) } }
 
-    val r = rel ?: return
-    val downloading = progress >= 0f && file == null && !error
+    if (r == null) return
+    val downloading = progress >= 0f && file == null && error == null
     val dark = isSystemInDarkTheme()
     val ink = Fuse.ink(dark)
     AlertDialog(
-        onDismissRequest = { if (!downloading) rel = null },
+        onDismissRequest = { if (!downloading) Updater.pending.value = null },
         shape = DialogShape, containerColor = Fuse.surface(dark), titleContentColor = ink, textContentColor = ink,
         title = { Text(if (r.prerelease) "有新测试版 v${r.name}" else "有新版本 v${r.name}") },
         text = {
             Column {
-                Text("当前 v${Updater.currentName(ctx)}。" + if (error) "下载失败，网络不好时可以稍后再试。" else "")
+                Text("当前 v${Updater.currentName(ctx)}，来源 ${r.source.shortLabel}。" + (error?.let { "\n$it。" } ?: ""))
                 if (downloading) {
                     Spacer(Modifier.height(12.dp))
                     LinearProgressIndicator(
@@ -75,18 +70,20 @@ fun UpdateDialog(tick: Int) {
                 val have = file
                 if (have != null) waitPerm = !Updater.install(ctx, have)
                 else {
-                    error = false; progress = 0f
+                    error = null; progress = 0f
                     scope.launch {
-                        val f = Updater.download(ctx, r) { progress = it }
-                        if (f == null) error = true else { file = f; waitPerm = !Updater.install(ctx, f) }
+                        when (val d = Updater.download(ctx, r) { progress = it }) {
+                            is Updater.Download.Fail -> { error = d.reason; progress = -1f }
+                            is Updater.Download.Ok -> { file = d.file; waitPerm = !Updater.install(ctx, d.file) }
+                        }
                     }
                 }
             })
         },
         dismissButton = {
             if (!downloading) Row2(
-                onLater = { rel = null },
-                onSkip = { Updater.skip(ctx, r); rel = null },
+                onLater = { Updater.pending.value = null },
+                onSkip = { Updater.skip(ctx, r); Updater.pending.value = null },
             )
         },
     )

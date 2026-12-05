@@ -31,6 +31,9 @@ android {
         versionName = ver
         // 检查更新用的仓库（owner/name）：CI 里自动取当前仓库，本地构建为空 = 不检查
         buildConfigField("String", "UPDATE_REPO", "\"" + (System.getenv("GITHUB_REPOSITORY") ?: "") + "\"")
+        // 「关于」页显示的构建信息：CI 中为提交号前 7 位与构建日期（UTC），本地构建为 local
+        buildConfigField("String", "GIT_SHA", "\"" + (System.getenv("GITHUB_SHA")?.take(7) ?: "local") + "\"")
+        buildConfigField("String", "BUILD_DATE", "\"" + (System.getenv("BUILD_DATE") ?: "local") + "\"")
     }
 
     // 签名：提供 SIGNING_KEYSTORE_PATH 等环境变量（CI 中来自仓库 Secrets）时，debug 与 release 均使用固定签名，
