@@ -55,6 +55,16 @@ object Health {
                 "imp" to e.importance, "pssKb" to e.pss, "rssKb" to e.rss, "at" to e.timestamp, "status" to e.status)
         }
         list.maxOfOrNull { it.timestamp }?.let { p.edit().putLong("exitTs", it).apply() }
+        // ANR：在后台线程读取系统保存的线程转储，只记录主线程调用栈，供定位阻塞点
+        val anrs = list.filter { it.reason == ApplicationExitInfo.REASON_ANR }
+        if (anrs.isNotEmpty()) Thread({
+            anrs.forEach { e ->
+                runCatching {
+                    val stack = e.traceInputStream?.bufferedReader()?.use { AnrTrace.mainStack(it.lineSequence()) }.orEmpty()
+                    if (stack.isNotEmpty()) TraceLog.event("anr_main", "at" to e.timestamp, "stack" to stack.joinToString("\n"))
+                }
+            }
+        }, "anr-trace").start()
     }
 
     /** 隐藏字段：系统更细的原因码（拿不到就 null） */

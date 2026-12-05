@@ -5,16 +5,14 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZoneId
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
 
 /**
  * 公交到站采样（只记录，不显示、不参与任何判断）。
@@ -87,22 +85,40 @@ object BusSampler {
         }
     }
 
-    /** 闹钟到了：查一遍窗口内行程的公交线。行程进行中已经查过的（3 分钟内）不重复查 */
-    fun sampleAll(ctx: Context) {
+    /** 广播在此时限内结束（低于前台广播 10 秒超时），未完成的采样在后台线程继续 */
+    const val FINISH_AFTER_MS = 8_000L
+    /** 单次采样的总时长上限：超过后不再发起新的查询，剩余线路留待下一次 */
+    const val RUN_BUDGET_MS = 45_000L
+
+    /** 采样线程：每次闹钟一个任务；上一份未结束时由 [flight] 跳过，不会堆积 */
+    internal val worker = Executors.newCachedThreadPool { r -> Thread(r, "bus-sample").apply { isDaemon = true } }
+    internal val timer: ScheduledExecutorService =
+        Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "bus-sample-timer").apply { isDaemon = true } }
+    internal val flight = ReceiverWork.SingleFlight()
+
+    /**
+     * 闹钟到了：查一遍窗口内行程的公交线。行程进行中已经查过的（3 分钟内）不重复查。
+     * [deadline] 之后不再发起新的查询（0 为不限时），本次未查的线路记一条 bus_budget。
+     */
+    fun sampleAll(ctx: Context, deadline: Long = 0L) {
         val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val now = System.currentTimeMillis()
         val seen = HashSet<String>()
+        var skipped = 0
         for (t in inWindowNow(ctx)) for (leg in t.legs) for (c in leg.candidates) {
             if (!valid(c)) continue
             val k = key(c)
             if (!seen.add(k)) continue
             val last = runCatching { JSONObject(prefs.getString(k, "{}") ?: "{}").optLong("t") }.getOrDefault(0L)
             if (now - last < 3 * 60_000L) continue
+            if (ReceiverWork.expired(deadline, System.currentTimeMillis())) { skipped++; continue }
             val rt = runCatching { Transit.lineRealtime(c, c.lat, c.lng) }.getOrNull()
             if (rt == null) { write(ctx, JSONObject().put("t", now).put("k", "bus_fail").put("key", k).put("cause", NetDiag.cause(ctx).tag)); continue }
             observe(ctx, c, rt, "bg")
             DepartAdvisor.onRealtime(ctx, c, rt, now)
         }
+        if (skipped > 0) write(ctx, JSONObject().put("t", System.currentTimeMillis()).put("k", "bus_budget")
+            .put("skipped", skipped).put("runS", (System.currentTimeMillis() - now) / 1000))
     }
 
     /** 记下一次实时结果（后台采样或行程中查询都走这里），顺便判断上次快到的车是不是已经到站 */
@@ -168,13 +184,19 @@ object BusSampler {
     }
 }
 
+/**
+ * 公交到站采样闹钟。主线程只调用 goAsync() 并派发任务；排下一次闹钟与采样均在后台线程执行。
+ * 广播最迟在 [BusSampler.FINISH_AFTER_MS] 后结束，不等待网络请求返回；上一次采样仍未结束时本次只排下一次闹钟。
+ */
 class BusSampleReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val ctx = context.applicationContext
-        BusSampler.schedule(ctx)
         val pending = goAsync()
-        CoroutineScope(Dispatchers.IO).launch {
-            try { withTimeoutOrNull(25_000) { BusSampler.sampleAll(ctx) } } finally { pending.finish() }
+        ReceiverWork.dispatch(BusSampler.worker, BusSampler.timer, BusSampler.FINISH_AFTER_MS, { pending.finish() }) {
+            runCatching { BusSampler.schedule(ctx) }
+            val deadline = System.currentTimeMillis() + BusSampler.RUN_BUDGET_MS
+            val ran = BusSampler.flight.tryRun { runCatching { BusSampler.sampleAll(ctx, deadline) } }
+            if (!ran) BusSampler.write(ctx, JSONObject().put("t", System.currentTimeMillis()).put("k", "bus_busy"))
         }
     }
 }
