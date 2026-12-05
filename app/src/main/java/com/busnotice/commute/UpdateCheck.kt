@@ -96,6 +96,42 @@ object UpdateCheck {
 
     fun releasesPage(repo: String) = "https://github.com/$repo/releases"
 
+    /** 单个版本的发布页 */
+    fun releaseTagPage(repo: String, name: String) = "https://github.com/$repo/releases/tag/v$name"
+
+    /** 版本说明保留的最大长度（字符） */
+    const val NOTES_MAX = 8000
+
+    /** 版本说明中的一个板块：标题（可为空）与条目 */
+    data class NoteSection(val title: String, val items: List<String>)
+
+    private val MD_LINK = Regex("""\[([^\]]+)]\([^)]*\)""")
+
+    /** 去除行内 Markdown 标记：链接只保留文字，去掉加粗与行内代码标记 */
+    private fun plain(s: String) = MD_LINK.replace(s, "$1").replace("**", "").replace("`", "").trim()
+
+    /**
+     * 将 Release 说明（Markdown）整理为板块列表：`#` 开头的行为板块标题，`-`、`*` 开头的行为条目，
+     * 其余非空行按条目处理；没有条目的板块不保留。
+     */
+    fun parseNotes(body: String): List<NoteSection> {
+        val out = mutableListOf<NoteSection>()
+        var title = ""
+        var items = mutableListOf<String>()
+        fun flush() { if (items.isNotEmpty()) out += NoteSection(title, items); items = mutableListOf() }
+        for (raw in body.lineSequence()) {
+            val line = raw.trim()
+            when {
+                line.isEmpty() -> {}
+                line.startsWith("#") -> { flush(); title = plain(line.trimStart('#')) }
+                line.startsWith("- ") || line.startsWith("* ") -> plain(line.substring(2)).takeIf { it.isNotEmpty() }?.let { items += it }
+                else -> plain(line).takeIf { it.isNotEmpty() }?.let { items += it }
+            }
+        }
+        flush()
+        return out
+    }
+
     fun repoPage(repo: String) = "https://github.com/$repo"
 
     fun mirrorBase(repo: String) = "https://cdn.jsdelivr.net/gh/$repo@dist"
@@ -205,7 +241,7 @@ object UpdateCheck {
             val url = a.optString("browser_download_url").takeIf { it.isNotEmpty() } ?: continue
             val sha = a.optString("digest").takeIf { it.startsWith("sha256:") }?.removePrefix("sha256:")
             val pre = r.optBoolean("prerelease", false) || v.isPrerelease
-            return Release(tag.trim().removePrefix("v"), v, pre, url, sha, r.optString("body").take(600), Source.GITHUB_API)
+            return Release(tag.trim().removePrefix("v"), v, pre, url, sha, r.optString("body").take(NOTES_MAX), Source.GITHUB_API)
         }
         return null
     }
@@ -238,7 +274,7 @@ object UpdateCheck {
         val apk = o.optString("apk").takeIf { it.isNotEmpty() } ?: return Outcome.Fail("没有安装包")
         val sha = o.optString("sha256").takeIf { it.matches(Regex("[0-9a-fA-F]{64}")) } ?: return Outcome.Fail("缺少校验值")
         val url = if (apk.startsWith("https://")) apk else mirrorBase(repo) + "/" + apk.removePrefix("/")
-        return Outcome.Got(Release(name.removePrefix("v"), v, v.isPrerelease, url, sha.lowercase(), o.optString("notes").take(600), Source.JSDELIVR))
+        return Outcome.Got(Release(name.removePrefix("v"), v, v.isPrerelease, url, sha.lowercase(), o.optString("notes").take(NOTES_MAX), Source.JSDELIVR))
     }
 
     private fun describe(e: Exception): String = when (e) {

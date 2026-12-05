@@ -1,5 +1,6 @@
 package com.busnotice.commute.ui
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.shape.CircleShape
@@ -8,6 +9,13 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
+import com.busnotice.commute.UpdateCheck
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
@@ -55,6 +63,33 @@ fun UpdateDialog(tick: Int) {
         text = {
             Column {
                 Text("当前 v${Updater.currentName(ctx)}，来源 ${r.source.shortLabel}。" + (error?.let { "\n$it。" } ?: ""))
+                // 本次更新内容：按 Release 说明的板块列出，过长时可滚动；来源未提供说明时只给出发布页入口
+                val sections = remember(r) { UpdateCheck.parseNotes(r.notes) }
+                if (sections.isNotEmpty()) {
+                    Spacer(Modifier.height(10.dp))
+                    Column(Modifier.fillMaxWidth().heightIn(max = 280.dp).verticalScroll(rememberScrollState())) {
+                        sections.forEachIndexed { i, sec ->
+                            if (sec.title.isNotEmpty()) Text(
+                                sec.title, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(top = if (i == 0) 0.dp else 10.dp, bottom = 4.dp),
+                            )
+                            sec.items.forEach { Text("• $it", fontSize = 13.sp, lineHeight = 19.sp, color = Fuse.dim(dark), modifier = Modifier.padding(bottom = 3.dp)) }
+                        }
+                    }
+                }
+                if (Updater.repo.isNotBlank()) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        if (sections.isEmpty()) "查看本次更新内容 ›" else "查看完整说明 ›", fontSize = 13.sp, fontWeight = FontWeight.Medium,
+                        color = Fuse.accent(dark),
+                        modifier = Modifier.padding(vertical = 4.dp).clickable {
+                            runCatching {
+                                ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW,
+                                    android.net.Uri.parse(UpdateCheck.releaseTagPage(Updater.repo, r.name))))
+                            }
+                        },
+                    )
+                }
                 if (downloading) {
                     Spacer(Modifier.height(12.dp))
                     LinearProgressIndicator(

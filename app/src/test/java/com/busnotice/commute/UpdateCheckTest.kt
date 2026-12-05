@@ -198,4 +198,15 @@ class UpdateCheckTest {
             }
         }
     }
+
+    @Test
+    fun releaseNotesAreGroupedBySection() {
+        val body = "\n### 稳定性\n- 修复 **应用无响应**\n- 写入 `bus_budget` 记录\n\n### 关于页\n* 新增[关于](https://example.com)页\n说明行\n### 空板块\n"
+        val s = UpdateCheck.parseNotes(body)
+        assertEquals(2, s.size)
+        assertEquals("稳定性", s[0].title)
+        assertEquals(listOf("修复 应用无响应", "写入 bus_budget 记录"), s[0].items)
+        assertEquals(listOf("新增关于页", "说明行"), s[1].items)
+        assertTrue(UpdateCheck.parseNotes("").isEmpty())
+    }
 }
