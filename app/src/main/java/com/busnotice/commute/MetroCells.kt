@@ -219,6 +219,25 @@ object MetroEta {
         return rem.filterValues { it.size >= 2 }.mapValues { (_, v) -> v.sorted()[v.size / 2] }
     }
 
+    /** 上车站基站判定：首次出现时刻距该次乘车首个地下样本的中位数不超过此值 */
+    const val STATION_OFFSET_MS = 90_000L
+
+    /**
+     * 上车站（含进站通道与站台）范围内可见的基站。
+     * 每次乘车自首个地下样本起，上车站基站在步行进站与候车期间即已出现（历史记录中不超过约 1.5 分钟），
+     * 沿途基站须待列车开出后才出现（不少于约 2 分钟）。取出现次数不少于 2 次、首次出现偏移中位数
+     * 不超过 [STATION_OFFSET_MS] 的基站。
+     */
+    fun stationCells(rides: List<List<Pair<Long, Long>>>): Set<Long> {
+        val off = HashMap<Long, MutableList<Long>>()
+        for (r in rides) {
+            if (r.size < 3) continue
+            val t0 = r.first().second
+            for ((e, t) in r) off.getOrPut(e) { ArrayList() } += t - t0
+        }
+        return off.filterValues { it.size >= 2 && it.sorted()[(it.size - 1) / 2] <= STATION_OFFSET_MS }.keys
+    }
+
     /** 一天的行程记录 → 地下基站序列（按时间，每个基站第一次出现）；地下样本间隔超过 10 分钟就分段，取最长的一段 */
     fun traceRide(lines: List<String>, isMetroTac: (Int?) -> Boolean): List<Pair<Long, Long>>? {
         val segs = ArrayList<ArrayList<Pair<Long, Long>>>()

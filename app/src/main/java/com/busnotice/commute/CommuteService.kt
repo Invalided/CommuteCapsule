@@ -2694,6 +2694,9 @@ class CommuteService : Service() {
 
     /** 各段地铁的沿线模型（与 E1 同时加载；历史不足时为空，此时沿用 E1）。 */
     private val lineCache = java.util.concurrent.ConcurrentHashMap<String, MetroLine>()
+
+    /** 各段地铁上车站范围内可见的基站（与 E1 同时加载），这些基站不作为已在车上的依据 */
+    private val stationCache = java.util.concurrent.ConcurrentHashMap<String, Set<Long>>()
     private fun lineFor(legI: Int): MetroLine? = lineCache[trip.id.take(8) + ":" + legI]
 
     private fun etaFor(legI: Int): Map<Long, Long>? {
@@ -2707,6 +2710,7 @@ class CommuteService : Service() {
                 val m = runCatching { MetroEta.build(rides) }.getOrDefault(emptyMap())
                 val line = runCatching { MetroLine.learn(rides) }.getOrNull()
                 line?.let { lineCache[key] = it }
+                stationCache[key] = runCatching { MetroEta.stationCells(rides) }.getOrDefault(emptySet())
                 etaCache[key] = m
                 withContext(Dispatchers.Main) { TraceLog.event("fp_eta_load", "key" to key, "cells" to m.size, "hmm" to (line?.size ?: 0)) }
             }
@@ -2724,6 +2728,8 @@ class CommuteService : Service() {
         val m = listOf(legIdx, legIdx + 1).firstOrNull { it < trip.legs.size && trip.legs[it].isMetroOnly() } ?: return false
         val model = etaFor(m) ?: return false
         val rem = model[e] ?: return false
+        // 上车站站台与通道内同样可见的基站不能说明列车已开出，照常等待上车判定
+        if (stationCache[trip.id.take(8) + ":" + m]?.contains(e) == true) return false
         val maxRem = model.values.maxOrNull() ?: return false
         if (maxRem - rem < 150_000L) return false   // 还在上车站附近：照常等刷卡 / 列车开动
         val boardAt = s.t - ((depRem(model) ?: maxRem) - rem).coerceAtLeast(0L)   // 开车时刻，不含站台候车

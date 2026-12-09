@@ -19,6 +19,20 @@ class MetroEtaTest {
         assertEquals(255_000L, m[2L])
     }
 
+    @Test fun stationCellsAreThoseSeenBeforeDeparture() {
+        val rides = listOf(
+            ride(1L to 0L, 2L to 35_000L, 3L to 241_000L, 4L to 276_000L, 9L to 1_400_000L),
+            ride(2L to 0L, 3L to 115_000L, 4L to 160_000L, 9L to 1_200_000L),
+            ride(1L to 0L, 2L to 83_000L, 3L to 395_000L, 9L to 1_500_000L),
+        )
+        assertEquals(setOf(1L, 2L), MetroEta.stationCells(rides))
+    }
+
+    @Test fun stationCellsNeedTwoSightings() {
+        val rides = listOf(ride(5L to 0L, 3L to 200_000L, 9L to 900_000L), ride(2L to 0L, 3L to 210_000L, 9L to 910_000L))
+        assertTrue(MetroEta.stationCells(rides).isEmpty())
+    }
+
     @Test fun needsThreeRides() {
         assertTrue(MetroEta.build(listOf(ride(1L to 0L, 2L to 1L, 3L to 2L))).isEmpty())
     }
