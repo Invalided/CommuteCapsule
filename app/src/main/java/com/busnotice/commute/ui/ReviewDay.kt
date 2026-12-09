@@ -60,7 +60,8 @@ private fun hms(t: Long?) = t?.let { local(it).let { x -> "%02d:%02d:%02d".forma
 /** 偏差文字：提醒类为提前量，判定类为误差；|误差| ≤ 0.5 分记为「准」 */
 private fun resultText(n: ReviewNode, rerun: Boolean): String {
     val at = if (rerun) n.rerunAt else n.phoneAt
-    if (at == null) return if (n.alert) "未触发" else "未判定"
+    if (at == null) return if (n.id == TripReview.TRAIN_ARR) "无预测 · 上车前未显示进站"
+        else if (n.alert) "未触发" else "未判定"
     val d = (if (rerun) n.rerunDeltaMin else n.deltaMin)
     if (n.id == TripReview.TRAIN_ARR) return "App 预测进站" + if (d == null) " · 无参考" else ""
     if (n.alert) return when {
@@ -85,7 +86,8 @@ private fun legKind(l: com.busnotice.commute.Leg): String = when {
 }
 
 /** 时间轴的一项：节点或仅有参考时刻的端点 */
-private class Entry(val at: Long?, val title: String, val node: ReviewNode?, val note: String? = null)
+/** [key] 为排序时刻：无时刻的节点沿用行程顺序中相邻节点的时刻，保持在原位置显示 */
+private class Entry(val at: Long?, val title: String, val node: ReviewNode?, val note: String? = null, val key: Long? = at)
 
 /** 时长文字：不足 60 分钟为「N 分」，否则为「H 小时 M 分」 */
 internal fun durationText(ms: Long): String {
@@ -267,8 +269,15 @@ private fun Timeline(
         if (r.busStopAt != null) add(Entry(r.busStopAt, "到公交站", null, "参考时刻 · 由步数与位置推算"))
         if (r.inAt != null) add(Entry(r.inAt, "进地铁站", null, "参考时刻"))
         // 进行中：尚未发生的节点不显示
-        r.nodes.filter { !live || it.phoneAt != null || it.truthAt != null }
-            .forEach { n -> add(Entry(if (n.alert) n.phoneAt ?: n.truthAt else n.truthAt ?: n.phoneAt, n.label, n)) }
+        val shown = r.nodes.filter { !live || it.phoneAt != null || it.truthAt != null }
+        fun timeOf(n: ReviewNode) = if (n.alert) n.phoneAt ?: n.truthAt else n.truthAt ?: n.phoneAt
+        shown.forEachIndexed { i, n ->
+            val at = timeOf(n)
+            // 无时刻的节点排在行程顺序中下一个有时刻的节点之前；其后均无时刻时排在上一个之后
+            val key = at ?: shown.drop(i + 1).firstNotNullOfOrNull { timeOf(it) }?.minus(1)
+                ?: shown.take(i).asReversed().firstNotNullOfOrNull { timeOf(it) }?.plus(1)
+            add(Entry(at, n.label, n, key = key))
+        }
         if (r.outAt != null) add(Entry(r.outAt, "出地铁站", null, "参考时刻"))
         // 各段下车：已有「下车判定」节点的地铁段不重复列出
         val legs = trip.legs
@@ -279,7 +288,7 @@ private fun Timeline(
         }
         if (r.endAt != null) add(Entry(r.endAt, "到达", null, TripReviewStore.endNote(r.endBy)))
         else if (!live) add(Entry(null, "到达", null, "未知 · " + TripReviewStore.endMissingText(r)))
-    }.sortedWith(compareBy(nullsLast()) { it.at })
+    }.sortedWith(compareBy(nullsLast()) { it.key })
     // 时刻列宽度随系统字号放大，避免大字号下时刻折行
     val timeW = 54.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
     GlassCard(padding = 16.dp) {
@@ -340,6 +349,12 @@ private fun Detail(r: TripReviewStore.Day, n: ReviewNode, fb: String?, dark: Boo
         ReviewShadow.note(n)?.let {
             Spacer(Modifier.height(4.dp))
             Text(it, fontSize = 12.sp, color = Fuse.dim(dark))
+        }
+        // 列车到站无预测时没有可评估的对象，不提供反馈
+        if (n.id == TripReview.TRAIN_ARR && n.phoneAt == null) {
+            Spacer(Modifier.height(4.dp))
+            Text("列车在两次刷新之间进站，上车前未显示「进站」，此次无可评估的预测。", fontSize = 12.sp, color = Fuse.dim(dark))
+            return@Column
         }
         Spacer(Modifier.height(8.dp))
         // 三个选项等分宽度，文字过长时折为两行；行高取三者最大值，保证任何字号下文字完整

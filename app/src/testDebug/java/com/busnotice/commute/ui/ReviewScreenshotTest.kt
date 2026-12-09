@@ -147,6 +147,11 @@ class ReviewScreenshotTest {
     @Test @Config(qualifiers = "w360dp-h1700dp-xxhdpi")
     fun dayLargeExpanded() = shoot("review_day_large_expanded", "metro_board", fontScale = 1.3f)
 
+    /** 列车到站无预测：节点保持在地铁上车之前，展开后说明原因且不提供反馈 */
+    @Test @Config(qualifiers = "w400dp-h1900dp-xxhdpi")
+    fun dayNoTrainPrediction() = shoot("review_day_no_train", TripReview.TRAIN_ARR, d = transferData.copy(
+        nodes = transferData.nodes.map { if (it.id == TripReview.TRAIN_ARR) it.copy(phoneAt = null) else it }), t = transferTrip)
+
     @Test @Config(qualifiers = "w360dp-h1700dp-xxhdpi")
     fun dayLargeTrainExpanded() = shoot("review_day_large_train", TripReview.TRAIN_ARR, fontScale = 1.3f)
 }
