@@ -105,6 +105,13 @@ class MetroBoardTest {
         assertEquals(setOf(900L, 901L), DepartModel.learn(mixed)!!.station)
     }
 
+    @Test fun reviewReferenceUsesSameStationCells() {
+        // 行程回放的参考「列车开出」与上车判定口径一致：离开上车站基站，而非离开每趟的前两个基站
+        val ref = TripTruth.learnLine(rides)!!
+        assertEquals(setOf(900, 901), ref.originEnbs)
+        assertEquals(906, ref.termEnbs.first())
+    }
+
     @Test fun coldStartHasNoModel() {
         assertNull(DepartModel.learn(rides.take(2)))
     }

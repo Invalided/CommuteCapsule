@@ -107,7 +107,8 @@ object TripTruth {
 
     /**
      * 从历次乘车的地下基站序列（每趟按时间、每个基站首次出现）学习本线参照：
-     * 本线基站为至少 30% 的乘车中出现的基站；起点站为常出现在前两个位置的基站；
+     * 本线基站为至少 30% 的乘车中出现的基站；起点站基站优先取 [DepartModel] 识别出的上车站（含进站通道与站台）基站，
+     * 与地铁上车判定「驶离上车站」的口径一致；无法识别时取常出现在前两个位置的基站。
      * 终点站为常出现在最后两个位置的基站，按作为最后一个基站的次数排序。乘车不足 3 趟时返回 null。
      */
     fun learnLine(rides: List<List<Pair<Long, Long>>>): LineRef? {
@@ -117,7 +118,8 @@ object TripTruth {
         fun freq(sel: (List<Pair<Long, Long>>) -> List<Pair<Long, Long>>) =
             ok.flatMap { r -> sel(r).map { it.first }.distinct() }.groupingBy { it }.eachCount()
         val line = freq { it }.filterValues { it >= need }.keys.map { it.toInt() }.toSet()
-        val origin = freq { it.take(2) }.filterValues { it >= need }.keys.map { it.toInt() }.toSet()
+        val origin = DepartModel.learn(ok)?.station?.map { it.toInt() }?.toSet()
+            ?: freq { it.take(2) }.filterValues { it >= need }.keys.map { it.toInt() }.toSet()
         val lastN = ok.groupingBy { it.last().first.toInt() }.eachCount()
         val term = freq { it.takeLast(2) }.filterValues { it >= need }.keys.map { it.toInt() }
             .filter { it !in origin && it in line }.sortedByDescending { lastN[it] ?: 0 }
