@@ -85,13 +85,13 @@ internal fun busCells(rows: List<JSONObject>, cfg: TripCfg): Map<Long, Long>? {
 }
 
 internal fun replayDay(rows: List<JSONObject>, cfg: TripCfg, eta: Map<Long, Long>, rideMs: Long?, line: MetroLine?, prof: DistProfile?,
-              surf: Map<Long, Long>? = null): JSONArray? {
+              surf: Map<Long, Long>? = null, depart: DepartModel? = null): JSONArray? {
     val win = rows.filter { val h = Instant.ofEpochMilli(it.getLong("t")).atZone(cfg.zone).hour; h >= cfg.fromHour && h < cfg.toHour }
     if (win.isEmpty()) return null
     val startedAt = win.firstOrNull { it.optString("e") == "start" }?.getLong("t") ?: win.first().getLong("t")
     val legs = cfg.legs.mapIndexed { i, l -> if (i == 0 && rideMs != null) l.copy(rideMs = rideMs) else l }
     val sig = Signals().apply { start(startedAt) }
-    val eng = MetroEngine(legs, { it != null && cfg.isMetroTac(it) }, eta, sig, startedAt, line, prof, surf)
+    val eng = MetroEngine(legs, { it != null && cfg.isMetroTac(it) }, eta, sig, startedAt, line, prof, surf, depart)
     var nextTick = startedAt
     var lastCell: CellSnap? = null
     var lastAny = startedAt
@@ -138,7 +138,11 @@ internal fun replayDay(rows: List<JSONObject>, cfg: TripCfg, eta: Map<Long, Long
  * 按时间顺序累积的历史学习结果：只含目标日之前的记录，与在线学习的时序一致。
  * 依次对每天调用 [replay]（用已有历史重跑当天）与 [add]（当天结束后加入历史）。
  */
-class RerunHistory(private val cfg: TripCfg, private val hmm: Boolean, private val kf: Boolean, private val cell: Boolean) {
+class RerunHistory(
+    private val cfg: TripCfg, private val hmm: Boolean, private val kf: Boolean, private val cell: Boolean,
+    /** 地铁上车以学到的基站序列为主判定（[DepartModel]）；为 false 时只用定位、磁场与时间规则 */
+    private val board: Boolean = true,
+) {
     private val pastRides = ArrayList<List<Pair<Long, Long>>>()
     private val pastMs = ArrayList<Long>()
     private val pastBus = ArrayList<List<Pair<Double, Long>>>()
@@ -147,7 +151,8 @@ class RerunHistory(private val cfg: TripCfg, private val hmm: Boolean, private v
     fun replay(rows: List<JSONObject>): JSONArray? =
         replayDay(rows, cfg, MetroEta.build(pastRides), median(pastMs.takeLast(14)), if (hmm) MetroLine.learn(pastRides) else null,
             if (kf && pastBus.isNotEmpty()) DistProfile(pastBus.takeLast(14)) else null,
-            if (cell) SurfaceCells.learn(pastCells) else null)
+            if (cell) SurfaceCells.learn(pastCells) else null,
+            if (board) DepartModel.learn(pastRides) else null)
 
     fun add(lines: List<String>, rows: List<JSONObject>) {
         MetroEta.traceRide(lines) { it != null && cfg.isMetroTac(it) }?.let { pastRides += it }

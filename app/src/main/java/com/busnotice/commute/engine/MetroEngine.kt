@@ -29,6 +29,8 @@ class MetroEngine(
     private val busProfile: DistProfile? = null,
     /** 不为空时启用地面段基站锚点（[SurfaceCells]）：基站号 → 首次出现时距到达换乘点的毫秒数。 */
     private val surfaceEta: Map<Long, Long>? = null,
+    /** 不为空时地铁上车以学到的基站序列为主判定（[DepartTracker]），定位、磁场与时间规则仅在基站证据缺失时补充。 */
+    private val departModel: DepartModel? = null,
 ) {
     val out = ArrayList<EngineEvent>()
     var legIdx = 0; private set
@@ -52,6 +54,7 @@ class MetroEngine(
     private var kfLegIdx = -1
     private var busFpAt = 0L
     private val busFpSeen = HashSet<Long>()
+    private var boardEv: BoardEvidence? = null
 
     private fun emit(name: String, now: Long, at: Long, vararg kv: Pair<String, Any?>) { out += EngineEvent(name, now, at, mapOf(*kv)) }
     private val cur get() = legs[legIdx]
@@ -68,6 +71,10 @@ class MetroEngine(
 
     fun onFix(f: Fix) {
         if (firstFix == null && f.time >= startedAt - 30_000) firstFix = f
+        boardEv?.let { ev ->
+            if (!riding && cur.metro && stationAt > 0 && !ev.onFix(f) && ev.moved?.lastRejected === f)
+                emit("loc_jump", f.t, f.time, "acc" to f.accuracy.toInt())
+        }
         sig.onFix(f)
         kfFeed(f)
     }
@@ -95,7 +102,7 @@ class MetroEngine(
     /** 外部判定的上车（地面段）。与 CommuteService.onBoarded 的段推进规则一致。 */
     fun onBoarded(at: Long, by: String) {
         emit("boarded", at, at, "leg" to legIdx, "by" to by)
-        stationAt = 0L
+        stationAt = 0L; boardEv = null
         if (legIdx >= legs.size - 1) {
             if (riding) return
             riding = true; boardedAt = at; return
@@ -109,6 +116,7 @@ class MetroEngine(
 
     fun onCell(s: CellSnap) {
         val underground = isMetroTac(s.nrTac)
+        if (!riding && cur.metro && stationAt > 0) boardEv?.onCell(s.t, s.enb?.toLong(), underground)
         hmmFeed(s, underground)
         if (hmmLine == null && inMetroRide()) {
             val e = s.enb?.toLong()
@@ -179,6 +187,7 @@ class MetroEngine(
 
     private fun acceptEnter(at: Long, now: Long, how: String) {
         enterVetoAt = 0L; stationAt = at
+        onStation(at)
         emit("cell_enter", now, at, "how" to how)
     }
 
@@ -226,7 +235,7 @@ class MetroEngine(
             val g = sig.lastGps; val st = leg.board
             if (g != null && st != null && g.time >= startedAt - 30_000 && now - g.time > 90_000 && Dist.m(g, st) <= 200 &&
                 firstFix.let { o -> o == null || Dist.m(g.lat, g.lng, o.lat, o.lng) > 150 }) {
-                stationAt = g.time; emit("station_gps", now, g.time)
+                stationAt = g.time; onStation(g.time); emit("station_gps", now, g.time)
             }
         }
         if (leg.metro && stationAt > 0 && !riding) {
@@ -264,16 +273,27 @@ class MetroEngine(
         }
     }
 
+    /** 进站：为地铁上车判定准备定位证据与基站序列跟踪 */
+    private fun onStation(at: Long) { boardEv = BoardEvidence(cur.board, departModel, at, sig.best) }
+
+    /**
+     * 地铁上车（列车驶离上车站）判定，与 CommuteService.metroBoardAt 一致。
+     * 1. 有学到的基站序列且进站后见过上车站基站：以 [DepartTracker] 的驶离时刻为准；
+     *    最近 [STATION_FRESH_MS] 内仍观测到上车站基站时，其余规则一律不采用。
+     * 2. 定位离站：须有第二证据（[MovedEvidence]）；
+     * 3. 加速度显示开车 + 之后服务基站变化；4. 磁场显示列车运行；5. 按预计班次兜底。
+     */
     private fun metroBoardAt(leg: LegSpec, train: Long, now: Long): Long? {
+        val ev = boardEv
+        ev?.lineDepartAt()?.let { at -> emit("metro_board", now, at, "by" to "line"); return at }
+        if (ev != null && ev.stationFresh(now)) return null
         val ws = sig.windows()
         val walkEnd = AccMotion.lastWalkEnd(ws, stationAt, now) ?: stationAt
         val dep = AccMotion.departureSince(ws, walkEnd, now)
         val fallbackAt = dep ?: maxOf(train, walkEnd)
-        val st = leg.board
-        val b = sig.best
-        if (st != null && b != null && b.time > stationAt && b.accuracy <= 1_000 && Dist.m(b, st) - b.accuracy > 500) {
-            val at = minOf(fallbackAt, b.time)
-            emit("metro_board", now, at, "by" to "moved"); return at
+        ev?.movedAt()?.let { a ->
+            val at = minOf(fallbackAt, a)
+            emit("metro_board", now, at, "by" to "moved", "cell" to ev.movedByCell); return at
         }
         if (dep != null) {
             val cc = sig.cellChangeAfter(maxOf(dep + 30_000L, walkEnd + 20_000L))

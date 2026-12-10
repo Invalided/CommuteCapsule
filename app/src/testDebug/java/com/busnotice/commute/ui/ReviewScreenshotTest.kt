@@ -126,12 +126,21 @@ class ReviewScreenshotTest {
     @Test @Config(qualifiers = "w400dp-h1900dp-xxhdpi")
     fun dayTransfer() = shoot("review_day_transfer", null, d = transferData, t = transferTrip)
 
-    /** 下车后记录中断：到达与整趟时长显示未知，并写明缺少的内容 */
-    @Test @Config(qualifiers = "w400dp-h1900dp-xxhdpi")
-    fun dayNoArrival() = shoot("review_day_no_arrival", null, d = transferData.copy(
+    /** 下车后记录中断：整趟时长按已知时刻加和（全程至少 N 分），路线条末尾为「缺失」段，到达节点写明缺少的内容 */
+    private val noArrivalData = transferData.copy(
         endAt = null, endBy = null, endMissing = TripReview.Missing.CUT, cutAt = at(8, 53, 40),
-        nodes = transferData.nodes.map { if (it.id == "bus_board") it.copy(shadow = BusBoardShadow.Outcome(null, BusBoardShadow.MISS_ACTION), tapAt = null) else it }),
-        t = transferTrip)
+        nodes = transferData.nodes.map { if (it.id == "bus_board") it.copy(shadow = BusBoardShadow.Outcome(null, BusBoardShadow.MISS_ACTION), tapAt = null) else it })
+
+    @Test @Config(qualifiers = "w400dp-h1900dp-xxhdpi")
+    fun dayNoArrival() = shoot("review_day_no_arrival", null, d = noArrivalData, t = transferTrip)
+
+    /** 同上，大字号（1.3 倍、宽 360dp） */
+    @Test @Config(qualifiers = "w360dp-h2100dp-xxhdpi")
+    fun dayLargeNoArrival() = shoot("review_day_large_no_arrival", null, fontScale = 1.3f, d = noArrivalData, t = transferTrip)
+
+    /** 同上，窄屏（宽 320dp）与大字号 */
+    @Test @Config(qualifiers = "w320dp-h2300dp-xxhdpi")
+    fun dayNarrowNoArrival() = shoot("review_day_narrow_no_arrival", null, fontScale = 1.3f, d = noArrivalData, t = transferTrip)
 
     /** 公交上车节点展开：新规则的依据与刷卡对照 */
     @Test @Config(qualifiers = "w400dp-h1900dp-xxhdpi")

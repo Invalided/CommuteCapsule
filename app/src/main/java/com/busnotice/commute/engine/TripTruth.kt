@@ -252,7 +252,7 @@ object TripReview {
             ReviewNode("bus_board", "上车", false, board(0), null),
             ReviewNode("home_alert", "到达提醒", true, first("arrive_alert")?.getLong("t"), null),
         )
-        val train = ReviewNode(TRAIN_ARR, "列车到站", true, trainPredicted(es, board(mi) ?: v["dep"], tin), null)
+        val train = ReviewNode(TRAIN_ARR, "列车到站", true, trainPredicted(es, board(mi), v["dep"], tin), null)
         return if (mi > 0) {
             val al = es.firstOrNull { it.optString("e") == "alert" && it.optString("title").startsWith("快到") &&
                 (tin == null || it.getLong("t") > tin) && !it.optString("title").contains('·') }
@@ -280,9 +280,14 @@ object TripReview {
 
     /**
      * App 当时预测的列车到站时刻：胶囊短文字由「约N分」或「N分」变为「进站」的时刻。
-     * 取地铁上车前 30 分钟内的最后一次变化；没有上车时刻时取进站之后的第一次变化。
+     *
+     * 只认进入地铁站（[tin]，与时间轴「进地铁站」节点同一来源）之后的变化：进站前胶囊显示的是换乘站列车的预告，
+     * 人尚在公交或步行途中，不能作为本趟列车的到站时刻。未识别出进站时刻时不给出。
+     * 上限为地铁上车节点所用时刻（参考驶离时刻 [dep]，缺失时为手机判定的上车时刻 [board] 后 2 分钟），
+     * 保证时间轴顺序为「进地铁站 ≤ 列车到站 ≤ 地铁上车」。有上限时取范围内最后一次变化，否则取进站后第一次变化。
      */
-    private fun trainPredicted(es: List<JSONObject>, board: Long?, tin: Long?): Long? {
+    internal fun trainPredicted(es: List<JSONObject>, board: Long?, dep: Long?, tin: Long?): Long? {
+        if (tin == null) return null
         val hits = ArrayList<Long>()
         var prev = ""
         for (e in es) {
@@ -291,8 +296,9 @@ object TripReview {
             if (s == "进站" && ETA_SHORT.matches(prev)) hits += e.getLong("t")
             prev = s
         }
-        if (board != null) return hits.lastOrNull { it in (board - 30 * MIN)..(board + 2 * MIN) }
-        return hits.firstOrNull { tin == null || it >= tin }
+        val upper = dep ?: board?.plus(2 * MIN)
+        if (upper != null) return hits.lastOrNull { it in tin..upper }
+        return hits.firstOrNull { it >= tin }
     }
 
     /**

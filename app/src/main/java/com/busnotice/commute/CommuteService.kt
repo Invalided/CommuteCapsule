@@ -13,7 +13,9 @@ import android.os.IBinder
 import android.os.PowerManager
 import android.os.Looper
 import android.util.Log
+import com.busnotice.commute.engine.BoardEvidence
 import com.busnotice.commute.engine.BusBoardShadow
+import com.busnotice.commute.engine.DepartModel
 import com.busnotice.commute.engine.Dist
 import com.busnotice.commute.engine.DistProfile
 import com.busnotice.commute.engine.Fix
@@ -1252,32 +1254,32 @@ class CommuteService : Service() {
     }
 
     /**
-     * 最后一段地铁：进站后什么时候算上车。
-     * 1. 定位（地下网络定位也行，精度 1 公里内）已经离开上车站 500 米以上（扣掉误差）= 车开了；
-     * 2. 兜底：赶得上的那班车过去 6 分钟、且 1 分钟内没在走路；再晚到 12 分钟无论如何切。
-     * 上车时刻 = max(那班车, 最后一段持续走路结束)，不早于人还在走的时候。
-     */
-    /**
-     * 地铁段（不论第几段）：进站后先「等车」，有证据真的坐上了才切过去，上车时刻按列车真正开动来记。
-     * 证据（按可靠程度）：
-     *  1. 定位离开上车站 500 米以上（精度 ≤ 1000 米）；
-     *  2. 加速度显示「最后一次走动（跨进车门）之后连续 90 秒在晃」+ 那之后服务基站换了 → 列车开了；
-     *  3. 兜底：预计班次过去 6 分钟且 1 分钟内没在走路；最晚 12 分钟一定切。
-     * 上车时刻优先用 2 里「开始连续晃动」那一刻；没有就用 max(预计班次, 最后一次走动)。
+     * 地铁段（不论第几段）：进站后先「等车」，有证据真的坐上了才切过去，上车时刻按列车驶离上车站记。
+     * 证据（按优先级）：
+     *  1. 学到的基站序列（[DepartModel]，须有足够历史且进站后见过上车站基站）：观测到上车站以外的沿线基站即驶离；
+     *     最近 1 分钟内仍观测到上车站基站时，以下规则一律不采用；
+     *  2. 定位离开上车站 500 米以上（精度 ≤ 1000 米），须有第二证据，隐含速度不合理的跳变定位直接丢弃（[BoardEvidence.movedAt]）；
+     *  3. 加速度显示「最后一次走动（跨进车门）之后连续 90 秒在晃」+ 那之后服务基站换了 → 列车开了；
+     *  4. 磁场显示列车运行；
+     *  5. 兜底：预计班次过去 6 分钟且 1 分钟内没在走路；最晚 12 分钟一定切。
+     * 历史不足（冷启动）或从沿途其他车站进站时没有 1，按 2～5 判定。与离线回放引擎 MetroEngine.metroBoardAt 一致。
      */
     private fun metroBoardAt(leg: Leg, train: Long, now: Long): Long? {
+        val ev = boardEvidence()
+        ev?.lineDepartAt()?.let { at ->
+            TraceLog.event("metro_board", "by" to "line", "at" to at, "lastStation" to ev.depart?.lastStationAt)
+            return at
+        }
+        if (ev != null && ev.stationFresh(now)) return null
         val ws = TraceLog.recentWindows()
         val walkEnd = AccMotion.lastWalkEnd(ws, stationAt, now) ?: stationAt
         val dep = AccMotion.departureSince(ws, walkEnd, now)
         val fallbackAt = dep ?: maxOf(train, walkEnd)
-        val st = leg.candidates.firstOrNull { it.isMetro() }?.takeIf { it.hasCoord() }
-        val b = best
-        if (st != null && b != null && b.time > stationAt && b.accuracy <= 1_000 &&
-            Geo.distanceM(b.latitude, b.longitude, st.lat, st.lng) - b.accuracy > 500) {
+        ev?.movedAt()?.let { a ->
             // 可能是从沿线后面某站进的：先等最多 90 秒确认半路上车，别急着按「离开上车站」判上车
             if (joinLeg < 0 && joinCandIdx >= 0 && now - joinCandAt < 90_000L) return null
-            val at = minOf(fallbackAt, b.time)
-            TraceLog.event("metro_board", "by" to "moved", "at" to at, "dep" to dep, "walkEnd" to walkEnd)
+            val at = minOf(fallbackAt, a)
+            TraceLog.event("metro_board", "by" to "moved", "at" to at, "dep" to dep, "walkEnd" to walkEnd, "cell" to ev.movedByCell)
             return at
         }
         if (dep != null) {
@@ -1298,6 +1300,29 @@ class CommuteService : Service() {
         }
         return null
     }
+
+    /** 本次进站的上车证据；按「段序号 + 进站时刻」区分，进站时刻变化（如刷卡改记）时重新开始 */
+    private var boardEv: BoardEvidence? = null
+    private var boardEvKey = ""
+
+    /** 当前处于地铁段站内候车时返回本次进站的上车证据，否则返回 null；沿线模型在后台加载完成后补建一次 */
+    private fun boardEvidence(): BoardEvidence? {
+        if (!::trip.isInitialized || tail || riding || stationAt == 0L) return null
+        val leg = trip.legs.getOrNull(legIdx)?.takeIf { it.isMetroOnly() } ?: return null
+        etaFor(legIdx)
+        val model = departCache[trip.id.take(8) + ":" + legIdx]
+        val key = "$legIdx:$stationAt"
+        val cur = boardEv
+        if (cur != null && boardEvKey == key && (cur.depart != null || model == null)) return cur
+        val st = leg.candidates.firstOrNull { it.isMetro() }?.takeIf { it.hasCoord() }?.let { Point(it.lat, it.lng) }
+        return BoardEvidence(st, model, stationAt, best?.let { fixOf(it) }).also {
+            boardEv = it; boardEvKey = key
+            TraceLog.event("board_ev", "leg" to legIdx, "line" to (model != null), "station" to model?.station?.size)
+        }
+    }
+
+    private fun fixOf(loc: Location) = Fix(System.currentTimeMillis(), loc.time, loc.latitude, loc.longitude, loc.accuracy,
+        loc.provider == LocationManager.GPS_PROVIDER, if (loc.hasSpeed()) loc.speed else null)
 
     private var planAlerted = ""
     private var planDone = false   // 提醒过「该走了」就不再倒推，改回正常的地铁进站显示
@@ -2017,6 +2042,9 @@ class CommuteService : Service() {
         }
         if (!::trip.isInitialized || riding) return
         if (!tail) runCatching { kfFeed(loc) }
+        // 站内候车：定位作为离站证据；与上一可信定位相比隐含速度不合理的跳变定位不采纳
+        boardEvidence()?.let { ev -> if (!ev.onFix(fixOf(loc)) && ev.moved?.lastRejected?.time == loc.time)
+            TraceLog.event("loc_jump", "acc" to loc.accuracy.toInt(), "p" to loc.provider) }
 
         // 判上车用的速度只信 GPS（精度 ≤30 米、每个定位时刻只算一次）：网络定位常报假速度，出地铁口时尤其多
         val trusted = loc.provider == LocationManager.GPS_PROVIDER && loc.accuracy <= 30f && loc.time != lastSpeedFixT
@@ -2697,6 +2725,9 @@ class CommuteService : Service() {
 
     /** 各段地铁上车站范围内可见的基站（与 E1 同时加载），这些基站不作为已在车上的依据 */
     private val stationCache = java.util.concurrent.ConcurrentHashMap<String, Set<Long>>()
+
+    /** 各段地铁的上车站驶离模型（与 E1 同时加载）；历史不足时不存在，此时地铁上车按规则判定 */
+    private val departCache = java.util.concurrent.ConcurrentHashMap<String, DepartModel>()
     private fun lineFor(legI: Int): MetroLine? = lineCache[trip.id.take(8) + ":" + legI]
 
     private fun etaFor(legI: Int): Map<Long, Long>? {
@@ -2711,8 +2742,10 @@ class CommuteService : Service() {
                 val line = runCatching { MetroLine.learn(rides) }.getOrNull()
                 line?.let { lineCache[key] = it }
                 stationCache[key] = runCatching { MetroEta.stationCells(rides) }.getOrDefault(emptySet())
+                runCatching { DepartModel.learn(rides) }.getOrNull()?.let { departCache[key] = it } ?: departCache.remove(key)
                 etaCache[key] = m
-                withContext(Dispatchers.Main) { TraceLog.event("fp_eta_load", "key" to key, "cells" to m.size, "hmm" to (line?.size ?: 0)) }
+                withContext(Dispatchers.Main) { TraceLog.event("fp_eta_load", "key" to key, "cells" to m.size, "hmm" to (line?.size ?: 0),
+                    "depart" to (departCache[key]?.station?.size ?: 0)) }
             }
         }
         return null
@@ -2931,6 +2964,7 @@ class CommuteService : Service() {
         if (s.nrTac != null) { if (underground) { lastUgAt = s.t; surfaceSince = 0L } else if (surfaceSince == 0L) surfaceSince = s.t }
         if (!inMetroRide()) joinByCell(s, underground)
         hmmFeed(s, underground)
+        boardEvidence()?.onCell(s.t, s.enb?.toLong(), underground)
         val inRide = inMetroRide()
         if (inRide) {
             val legM = if (riding) legIdx else legIdx - 1

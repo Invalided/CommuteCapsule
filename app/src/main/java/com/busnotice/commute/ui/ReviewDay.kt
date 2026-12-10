@@ -89,16 +89,6 @@ private fun legKind(l: com.busnotice.commute.Leg): String = when {
 /** [key] 为排序时刻：无时刻的节点沿用行程顺序中相邻节点的时刻，保持在原位置显示 */
 private class Entry(val at: Long?, val title: String, val node: ReviewNode?, val note: String? = null, val key: Long? = at)
 
-/** 时长文字：不足 60 分钟为「N 分」，否则为「H 小时 M 分」 */
-internal fun durationText(ms: Long): String {
-    val m = Math.round(ms / 60_000.0).toInt().coerceAtLeast(0)
-    return when {
-        m < 60 -> "$m 分"
-        m % 60 == 0 -> "${m / 60} 小时"
-        else -> "${m / 60} 小时 ${m % 60} 分"
-    }
-}
-
 /**
  * 当天页的全部内容（顶部日期与行程、路线条、时间轴、说明），供行程回放页与截图测试共用。
  * [tripsOnDay] 为当天有记录的行程，按出发时刻排序；[live] 为行程进行中，此时只显示已发生的节点。
@@ -151,8 +141,14 @@ private fun DayHeader(trip: Trip, day: String, tripsOnDay: List<Trip>, onPickTri
     }
 }
 
-/** 路线条的一段：[ride] 为所含乘车段的序号（-1 为步行与等车）；[merged] 为缺少边界时刻而合并了相邻步行或等车 */
-private class Seg(val ms: Long, val ride: Int, val merged: Boolean, val open: Boolean = false)
+/**
+ * 路线条的一段：[ride] 为所含乘车段的序号（-1 为步行与等车）；[merged] 为缺少边界时刻而合并了相邻步行或等车；
+ * [missing] 为未记录的末段（时长未知，不计入全程，按固定宽度显示）
+ */
+private class Seg(val ms: Long, val ride: Int, val merged: Boolean, val open: Boolean = false, val missing: Boolean = false)
+
+/** 「缺失」段在路线条上的固定宽度占比 */
+private const val MISSING_WEIGHT = 0.14f
 
 /**
  * 由实测时刻切分路线条；可用时刻不足两个时返回空表。
@@ -188,14 +184,16 @@ private fun RouteBar(trip: Trip, r: TripReviewStore.Day, live: Boolean, now: Lon
         legs[i].candidates.all { it.type == Candidate.Type.SHUTTLE } -> Fuse.Shuttle
         else -> BusBlue
     }
-    val segs = segments(r, legs.size, if (live) now else null)
     val start = r.leaveAt
+    val total = if (live) null else routeTotal(r, legs.size)
+    val measured = segments(r, legs.size, if (live) now else null)
+    // 已结束但缺少到达时刻：末尾追加「缺失」段
+    val segs = if (total?.missingTail == true && measured.isNotEmpty()) measured + Seg(0L, -1, false, missing = true) else measured
     GlassCard(padding = 16.dp) {
         val (head, sub) = when {
             live && start != null -> "进行中 · 已 ${durationText(now - start)}" to "${hm(start)} 出门"
-            start != null && r.endAt != null -> "全程 ${durationText(r.endAt - start)}" to "${hm(start)} 出门 · ${hm(r.endAt)} 到达"
-            start == null -> "全程时长未知" to "未记录出门时刻"
-            else -> "全程时长未知" to "未记录到达时刻：" + TripReviewStore.endMissingText(r)
+            live -> "全程时长未知" to "未记录出门时刻"
+            else -> total!!.head to total.sub
         }
         Text(head, fontSize = 17.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(2.dp))
@@ -215,10 +213,10 @@ private fun RouteBar(trip: Trip, r: TripReviewStore.Day, live: Boolean, now: Lon
             Text("当天记录不足，未能得出各段时长。", fontSize = 12.sp, color = Fuse.dim(dark))
             return@GlassCard
         }
-        val total = segs.sumOf { it.ms }.coerceAtLeast(1L)
-        // 宽度按实测时长；过短的段保留最小宽度以便辨认
-        val weights = segs.map { maxOf(it.ms.toFloat() / total, 0.1f) }
-        val narrow = segs.map { it.ms.toFloat() / total < 0.13f }
+        val sum = segs.sumOf { it.ms }.coerceAtLeast(1L)
+        // 宽度按实测时长；过短的段保留最小宽度以便辨认；「缺失」段为固定宽度
+        val weights = segs.map { if (it.missing) MISSING_WEIGHT else maxOf(it.ms.toFloat() / sum, 0.1f) }
+        val narrow = segs.map { !it.missing && it.ms.toFloat() / sum < 0.13f }
         Row(Modifier.fillMaxWidth()) {
             segs.forEachIndexed { i, sg ->
                 Text(if (sg.ride >= 0 && !narrow[i]) legs[sg.ride].title() else "", fontSize = 12.sp, color = Fuse.dim(dark),
@@ -229,8 +227,12 @@ private fun RouteBar(trip: Trip, r: TripReviewStore.Day, live: Boolean, now: Lon
         Spacer(Modifier.height(4.dp))
         Row(Modifier.fillMaxWidth()) {
             segs.forEachIndexed { i, sg ->
-                Box(Modifier.weight(weights[i]).padding(horizontal = 1.dp).height(if (sg.ride >= 0) 8.dp else 6.dp)
-                    .background(color(sg.ride).let { c -> if (sg.open) c.copy(alpha = c.alpha * 0.45f) else c }, RoundedCornerShape(4.dp)))
+                val shape = RoundedCornerShape(4.dp)
+                Box(Modifier.weight(weights[i]).padding(horizontal = 1.dp).height(if (sg.ride >= 0) 8.dp else 6.dp).let {
+                    // 「缺失」段只画边框，与实测段区分
+                    if (sg.missing) it.border(1.dp, Fuse.dim(dark).copy(alpha = 0.5f), shape)
+                    else it.background(color(sg.ride).let { c -> if (sg.open) c.copy(alpha = c.alpha * 0.45f) else c }, shape)
+                })
             }
         }
         Spacer(Modifier.height(4.dp))
@@ -238,7 +240,7 @@ private fun RouteBar(trip: Trip, r: TripReviewStore.Day, live: Boolean, now: Lon
             segs.forEachIndexed { i, sg ->
                 val m = Math.round(sg.ms / 60_000.0)
                 val num = if (m == 0L) "<1" else m.toString()
-                val text = (if (narrow[i]) "${num}分" else "$num 分") + if (sg.merged) "*" else ""
+                val text = if (sg.missing) "缺失" else (if (narrow[i]) "${num}分" else "$num 分") + if (sg.merged) "*" else ""
                 Text(text, fontSize = 12.sp, fontWeight = if (sg.ride >= 0) FontWeight.Bold else FontWeight.Normal,
                     color = if (sg.ride >= 0) Fuse.ink(dark) else Fuse.dim(dark), style = TnumStyle,
                     maxLines = 1, overflow = TextOverflow.Clip, softWrap = false,
@@ -248,7 +250,8 @@ private fun RouteBar(trip: Trip, r: TripReviewStore.Day, live: Boolean, now: Lon
         Spacer(Modifier.height(10.dp))
         Text("彩色为乘车，灰色为步行与等车，数字为实测分钟数" +
             (if (segs.any { it.merged }) "；* 表示该段缺少上车或下车时刻，含相邻的步行与等车" else "") +
-            (if (segs.any { it.open }) "；浅色末段为进行中，截至当前时刻" else "") + "。",
+            (if (segs.any { it.open }) "；浅色末段为进行中，截至当前时刻" else "") +
+            (if (segs.any { it.missing }) "；「缺失」为未记录的末段，时长未知，未计入全程" else "") + "。",
             fontSize = 12.sp, color = Fuse.dim(dark))
     }
 }

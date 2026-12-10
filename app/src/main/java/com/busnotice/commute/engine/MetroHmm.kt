@@ -6,10 +6,11 @@ import kotlin.math.exp
 /**
  * 地铁沿线模型：按行驶方向排列的地下基站（eNB）及其到终点站的典型剩余时间。
  * 由历史乘车记录学习得到，order[0] 为起点站，order.last() 为终点站。
+ * [aliases] 为额外映射到某一位置的基站（如上车站范围内的其他基站），不改变位置数。
  */
-class MetroLine(val order: List<Long>, val remMs: LongArray) {
+class MetroLine(val order: List<Long>, val remMs: LongArray, aliases: Map<Long, Int> = emptyMap()) {
     val size get() = order.size
-    private val index = order.withIndex().associate { it.value to it.index }
+    private val index = aliases + order.withIndex().associate { it.value to it.index }
     fun indexOf(enb: Long): Int? = index[enb]
 
     /** 第 i 个位置到下一个位置的典型行驶时间（毫秒），下限 20 秒。 */

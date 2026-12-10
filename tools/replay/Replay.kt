@@ -1,6 +1,7 @@
 // 离线回放：把历史行程记录逐条喂给 engine 包中的判断逻辑，输出每天的决策序列（JSON）。
-// 用法：java -cp ... ReplayKt <轨迹目录> <行程配置.json> <输出.json> [hmm][,kf][,cell]
-// 带 hmm 时地铁段改用沿线 HMM；带 kf 时地面段换乘提醒改用卡尔曼滤波；带 cell 时地面段另用基站锚点。
+// 用法：java -cp ... ReplayKt <轨迹目录> <行程配置.json> <输出.json> [hmm][,kf][,cell][,rules]
+// 带 hmm 时地铁段改用沿线 HMM；带 kf 时地面段换乘提醒改用卡尔曼滤波；带 cell 时地面段另用基站锚点；
+// 带 rules 时地铁上车不使用学到的基站序列，只用定位、磁场与时间规则。
 // 模型均只由当天之前的记录学习。
 import com.busnotice.commute.engine.LegSpec
 import com.busnotice.commute.engine.Point
@@ -34,7 +35,7 @@ fun main(args: Array<String>) {
     for (cfg in cfgs) {
         val files = dir.listFiles { f -> f.name.endsWith("_${cfg.key}.jsonl") }!!.sortedBy { it.name }
         val perTrip = JSONObject()
-        val hist = RerunHistory(cfg, "hmm" in modes, "kf" in modes, "cell" in modes)
+        val hist = RerunHistory(cfg, "hmm" in modes, "kf" in modes, "cell" in modes, board = "rules" !in modes)
         for (f in files) {
             val lines = f.readLines()
             val rows = lines.mapNotNull { runCatching { JSONObject(it) }.getOrNull() }.sortedBy { it.getLong("t") }

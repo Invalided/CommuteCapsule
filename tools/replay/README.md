@@ -36,6 +36,10 @@ Scores are produced by `tools/replay_eval`.
 java -cp build/replay/replay.jar:json.jar:kotlin-stdlib.jar ReplayKt <轨迹目录> <行程配置.json> out_hmm.json hmm
 ```
 
+## 地铁上车判定
+
+默认与 App 一致：由当天之前的乘车记录学习上车站驶离模型（`engine/MetroBoard.kt` 中的 `DepartModel`），候车期间以基站序列判定列车驶离；历史不足或从沿途其他车站进站时退回规则。追加 `rules` 时不学习该模型，只用定位（须有第二证据）、加速度、磁场与时间规则，用于对照。
+
 ## 卡尔曼模式
 
 追加 `kf`（可与 `hmm` 组合为 `hmm,kf`）时，地面段换乘提醒启用一维卡尔曼滤波（`engine/KalmanTrack.kt`）：
