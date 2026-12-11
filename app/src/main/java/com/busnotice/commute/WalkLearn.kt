@@ -116,14 +116,28 @@ object WalkLearn {
 
     private fun key(tripId: String, kind: String) = "v1:$tripId:$kind"
 
-    fun samples(ctx: Context, tripId: String, kind: String): List<Sample> = runCatching {
-        val arr = JSONArray(ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(key(tripId, kind), "[]"))
+    /** 样本列表的解析（纯数据部分）：未保存过为空列表，内容无法解析为失败 */
+    fun parseSamples(raw: String?): Result<List<Sample>> = runCatching {
+        val arr = JSONArray(raw ?: "[]")
         (0 until arr.length()).map { Sample.fromJson(arr.getJSONObject(it)) }
-    }.getOrDefault(emptyList())
+    }
 
-    /** 同一趟同一种一天只记一次（重新开始等情况不重复记） */
+    /** 读取样本；内容无法解析时原值保留并另存副本（见 [DataGuard]），返回 null */
+    private fun read(ctx: Context, tripId: String, kind: String): List<Sample>? {
+        val k = key(tripId, kind)
+        val raw = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(k, "[]")
+        val r = parseSamples(raw)
+        return if (DataGuard.checkPref(ctx, PREFS, k, raw, r.isSuccess, r.exceptionOrNull())) r.getOrNull() else null
+    }
+
+    fun samples(ctx: Context, tripId: String, kind: String): List<Sample> =
+        runCatching { read(ctx, tripId, kind) }.getOrNull() ?: emptyList()
+
+    /** 同一趟同一种一天只记一次（重新开始等情况不重复记）；已保存的样本无法解析时不写入 */
+    @Synchronized
     fun record(ctx: Context, tripId: String, s: Sample) {
-        val list = samples(ctx, tripId, s.kind)
+        val list = runCatching { read(ctx, tripId, s.kind) }.getOrNull()
+            ?: run { DataGuard.skipped("$PREFS/${key(tripId, s.kind)}"); return }
         if (list.any { it.day == s.day }) return
         val arr = JSONArray(); (list + s).takeLast(KEEP).forEach { arr.put(it.toJson()) }
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(key(tripId, s.kind), arr.toString()).apply()

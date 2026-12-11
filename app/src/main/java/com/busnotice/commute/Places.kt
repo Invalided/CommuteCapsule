@@ -32,6 +32,11 @@ object Places {
     const val SAMPLE_PREFS = "place_samples"
     private const val KEY_SAMPLES = "samples"
     private const val KEY_SNAPSHOT = "sample_snapshot"
+    private const val KEY_CLUSTERS = "clusters"
+    /** 写入阻止所用的存储名（见 DataGuard.checkPref） */
+    private const val STORE_CLUSTERS = "$PREFS/$KEY_CLUSTERS"
+    private const val STORE_SNAPSHOT = "$PREFS/$KEY_SNAPSHOT"
+    private const val STORE_SAMPLES = "$SAMPLE_PREFS/$KEY_SAMPLES"
     /** 所用密钥暂时无法读取的采样，原样保留，密钥恢复后合并回来 */
     private const val KEY_LOCKED = "samples_locked"
     private const val MERGE_M = 150.0
@@ -49,9 +54,9 @@ object Places {
     @Synchronized
     private fun load(ctx: Context): MutableList<Cluster> {
         cache?.let { return it }
-        val raw = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("clusters", null)
+        val raw = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_CLUSTERS, null)
         val out = mutableListOf<Cluster>()
-        runCatching {
+        val r = runCatching {
             val a = JSONArray(raw ?: "[]")
             for (i in 0 until a.length()) {
                 val o = a.getJSONObject(i)
@@ -60,18 +65,21 @@ object Places {
                     o.getInt("v"), (0 until d.length()).map { d.getLong(it) }.toMutableSet())
             }
         }
+        // 无法完整解析：原值保留并另存副本，此后不写回（见 DataGuard）
+        DataGuard.checkPref(ctx, PREFS, KEY_CLUSTERS, raw, r.isSuccess, r.exceptionOrNull())
         cache = out
         return out
     }
 
     @Synchronized
     private fun save(ctx: Context, l: List<Cluster>) {
+        if (DataGuard.isBlocked(STORE_CLUSTERS)) { DataGuard.skipped(STORE_CLUSTERS); return }
         val a = JSONArray()
         l.forEach { c ->
             a.put(JSONObject().put("k", c.kind.name).put("lat", c.lat).put("lng", c.lng).put("w", c.w).put("v", c.votes)
                 .put("days", JSONArray(c.days.sorted().takeLast(14))))
         }
-        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString("clusters", a.toString()).apply()
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_CLUSTERS, a.toString()).apply()
     }
 
     private fun day(t: Long) = Instant.ofEpochMilli(t).atZone(ZoneId.systemDefault()).toLocalDate().toEpochDay()
@@ -162,7 +170,9 @@ object Places {
         val plain = stored?.let { LocalCrypto.decode(ctx, it) }
         // 密钥暂不可用时不缓存，避免之后用空列表覆盖已保存的采样
         if (stored != null && plain == null && !LocalCrypto.ready(ctx)) return mutableListOf()
-        val out = parseSamples(plain)
+        val parsed = parseSamplesChecked(plain)
+        val out = parsed.first
+        if (stored != null && plain != null) guardSamples(ctx, stored, parsed.second)
         if (stored != null && plain == null) {
             // 所用密钥暂时无法读取：原值移到保留区，不覆盖、不删除；新采样从空开始，旧密钥恢复后合并回来
             val locked = (sp.getStringSet(KEY_LOCKED, null) ?: emptySet()) + stored
@@ -171,8 +181,9 @@ object Places {
         }
         // 保留区中已经能读的采样合并回来
         val locked = sp.getStringSet(KEY_LOCKED, null).orEmpty()
-        if (locked.isNotEmpty()) {
-            val back = locked.mapNotNull { r -> LocalCrypto.decode(ctx, r)?.let { r to parseSamples(it) } }
+        if (locked.isNotEmpty() && !DataGuard.isBlocked(STORE_SAMPLES)) {
+            // 只合并能完整解析的保留值；无法完整解析的留在保留区，不移除
+            val back = locked.mapNotNull { r -> LocalCrypto.decode(ctx, r)?.let { parseSamplesChecked(it) }?.takeIf { it.second == null }?.let { r to it.first } }
             if (back.isNotEmpty()) {
                 val merged = mergeSamples(out, back.flatMap { it.second }, System.currentTimeMillis())
                 val e = sp.edit().putStringSet(KEY_LOCKED, locked - back.map { it.first }.toSet())
@@ -186,16 +197,29 @@ object Places {
         return out
     }
 
-    private fun parseSamples(json: String?): MutableList<Sample> {
+    private fun parseSamples(json: String?): MutableList<Sample> = parseSamplesChecked(json).first
+
+    /** 解析采样；第二项为解析失败的原因（完整解析时为 null），失败前已解析的采样保留在第一项 */
+    private fun parseSamplesChecked(json: String?): Pair<MutableList<Sample>, Throwable?> {
         val out = mutableListOf<Sample>()
-        runCatching {
+        val r = runCatching {
             val a = JSONArray(json ?: "[]")
             for (i in 0 until a.length()) {
                 val o = a.getJSONArray(i)
                 out += Sample(o.getDouble(0), o.getDouble(1), o.getDouble(2).toFloat(), o.getLong(3))
             }
         }
-        return out
+        return out to r.exceptionOrNull()
+    }
+
+    /**
+     * 已解密的采样无法完整解析：原值保留并另存副本（副本保持密文；无法加密时不另存，原值仍保留），此后不写回。
+     */
+    private fun guardSamples(ctx: Context, stored: String, err: Throwable?) {
+        if (err == null) { DataGuard.markReadable(STORE_SAMPLES); return }
+        val copy = if (RecordFormat.isEncrypted(stored)) stored else LocalCrypto.encrypt(ctx, stored)
+        val backup = runCatching { ctx.getSharedPreferences(DataGuard.backupPrefsName(SAMPLE_PREFS), Context.MODE_PRIVATE) }.getOrNull()
+        DataGuard.prefUnreadable(STORE_SAMPLES, backup, KEY_SAMPLES, copy, err)
     }
 
     private fun toJson(l: List<Sample>) = JSONArray().also { a ->
@@ -255,8 +279,9 @@ object Places {
         l += Sample(lat, lng, acc, at)
         l.removeAll { now - it.t > KEEP_DAYS * 86_400_000L }
         while (l.size > MAX_SAMPLES) l.removeAt(0)
-        // 密钥不可用时只留在内存，不以明文落盘
-        LocalCrypto.encrypt(ctx, toJson(l).toString())?.let {
+        // 密钥不可用时只留在内存，不以明文落盘；已保存的采样无法解析时同样只留在内存，不覆盖原值
+        if (DataGuard.isBlocked(STORE_SAMPLES)) DataGuard.skipped(STORE_SAMPLES)
+        else LocalCrypto.encrypt(ctx, toJson(l).toString())?.let {
             ctx.getSharedPreferences(SAMPLE_PREFS, Context.MODE_PRIVATE).edit().putString(KEY_SAMPLES, it).apply()
         }
         derivedCache = null; derivedBest = null
@@ -315,7 +340,9 @@ object Places {
         // 采样足以独立算出的地点刷新快照（随学习结果一起备份）
         refreshSnapshot(snapshot(ctx), d.spots, System.currentTimeMillis())?.let { snap ->
             snapshotCache = snap
-            ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_SNAPSHOT, encodeSnapshot(snap)).apply()
+            // 已保存的快照无法解析时不写回，原值保留（见 DataGuard）
+            if (DataGuard.isBlocked(STORE_SNAPSHOT)) DataGuard.skipped(STORE_SNAPSHOT)
+            else ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_SNAPSHOT, encodeSnapshot(snap)).apply()
         }
         return d.spots
     }
@@ -332,8 +359,11 @@ object Places {
         return o.toString()
     }
 
-    internal fun decodeSnapshot(raw: String?): Map<Kind, Snap> {
-        if (raw.isNullOrEmpty()) return emptyMap()
+    internal fun decodeSnapshot(raw: String?): Map<Kind, Snap> = decodeSnapshotChecked(raw).getOrDefault(emptyMap())
+
+    /** 解析快照；内容无法解析为失败（[decodeSnapshot] 按空快照处理） */
+    internal fun decodeSnapshotChecked(raw: String?): Result<Map<Kind, Snap>> {
+        if (raw.isNullOrEmpty()) return Result.success(emptyMap())
         return runCatching {
             val o = JSONObject(raw)
             Kind.values().mapNotNull { k ->
@@ -342,7 +372,7 @@ object Places {
                 if (lat.isNaN() || lng.isNaN()) null
                 else k to Snap(lat, lng, v.optDouble("r", MERGE_M), v.optInt("n"), v.optLong("t"))
             }.toMap()
-        }.getOrDefault(emptyMap())
+        }
     }
 
     /**
@@ -368,8 +398,12 @@ object Places {
                         voted: Pair<Double, Double>?): Pair<Double, Double>? = manual ?: sampled ?: snapshot ?: voted
 
     @Synchronized
-    private fun snapshot(ctx: Context): Map<Kind, Snap> = snapshotCache
-        ?: decodeSnapshot(ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_SNAPSHOT, null)).also { snapshotCache = it }
+    private fun snapshot(ctx: Context): Map<Kind, Snap> = snapshotCache ?: run {
+        val raw = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_SNAPSHOT, null)
+        val r = decodeSnapshotChecked(raw)
+        DataGuard.checkPref(ctx, PREFS, KEY_SNAPSHOT, raw, r.isSuccess, r.exceptionOrNull())
+        r.getOrDefault(emptyMap()).also { snapshotCache = it }
+    }
 
     /** 采样算出的地点；采样不足时用快照 */
     private fun sampledOrSnapshot(ctx: Context, kind: Kind): Pair<Double, Double>? =
@@ -477,6 +511,9 @@ object Places {
         e.commit()
     }
 
+    /** 用户确认的重置或恢复替换了全部自动学习数据：解除写入阻止（无法解析时另存的副本保留不动） */
+    private fun unblockAll() = listOf(STORE_CLUSTERS, STORE_SNAPSHOT, STORE_SAMPLES).forEach { DataGuard.markReadable(it) }
+
     /** 最近一次重置前的备份时刻（0 = 无备份） */
     fun backupAt(ctx: Context): Long =
         ctx.getSharedPreferences(BACKUP_PREFS, Context.MODE_PRIVATE).getLong(KEY_BACKUP_AT, 0L)
@@ -493,6 +530,7 @@ object Places {
         sp.edit().remove(KEY_BACKUP_AT).apply { keep.forEach { (k, v) -> putString(k, v) } }.commit()
         copyPrefs(ctx.getSharedPreferences(BACKUP_SAMPLE_PREFS, Context.MODE_PRIVATE), ctx.getSharedPreferences(SAMPLE_PREFS, Context.MODE_PRIVATE))
         cache = null; samplesCache = null; derivedCache = null; derivedBest = null; snapshotCache = null
+        unblockAll()
         return true
     }
 
@@ -507,6 +545,7 @@ object Places {
         copyPrefs(sp0, bk); bk.edit().putLong(KEY_BACKUP_AT, System.currentTimeMillis()).commit()
         copyPrefs(ctx.getSharedPreferences(SAMPLE_PREFS, Context.MODE_PRIVATE), ctx.getSharedPreferences(BACKUP_SAMPLE_PREFS, Context.MODE_PRIVATE))
         cache = mutableListOf(); samplesCache = mutableListOf(); derivedCache = null; derivedBest = null; snapshotCache = emptyMap()
+        unblockAll()
         val sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val keep = Kind.values().mapNotNull { k -> sp.getString(manualKey(k), null)?.let { manualKey(k) to it } }
         sp.edit().clear().apply { keep.forEach { (k, v) -> putString(k, v) } }.apply()

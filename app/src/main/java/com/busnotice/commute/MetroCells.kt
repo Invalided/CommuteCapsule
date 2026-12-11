@@ -1,6 +1,7 @@
 package com.busnotice.commute
 
 import android.content.Context
+import android.content.SharedPreferences
 import com.busnotice.commute.engine.LearnRules
 import org.json.JSONArray
 import org.json.JSONObject
@@ -54,6 +55,9 @@ class MetroTacLearner(
 
     /** 读取时是否由旧版本数据升级（地面计数已清空）；调用方保存后应复位 */
     var migrated = false
+
+    /** 由无法解析的存储内容得到的空学习器：不得写回存储（见 MetroCells.save） */
+    var unreadableSource = false
 
     /** 最近一次 [endRide] 的采样数与覆盖秒数（诊断用） */
     var lastRideSamples = 0; private set
@@ -291,28 +295,87 @@ object MetroEta {
     }
 }
 
-/** 本机存取（不进仓库、不上传） */
+/** 本机存取（不进仓库、不上传）。
+ *
+ * 数据防护（见 [DataGuard]）：区号学习结果或乘车序列存档无法解析时，原数据保留并另存副本，此后不再写回，
+ * 以免空结果覆盖已学到的数据；存档文件整体替换写入，读写经同一把锁串行执行。
+ */
 object MetroCells {
     private const val PREFS = "metro_cells"
+    private const val KEY_TAC = "tac"
     const val KEEP_RIDES = 60
 
-    fun load(ctx: Context): MetroTacLearner = runCatching {
-        MetroTacLearner.fromJson(ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("tac", null)?.let { JSONObject(it) })
-    }.getOrElse { MetroTacLearner() }
+    /** 写入阻止所用的存储名 */
+    const val STORE_TAC = "metro_cells/tac"
+    const val STORE_FP = "metro_fp.json"
 
+    /** 乘车序列存档的读写锁：追加（主线程）与读取（IO 线程）不得交错 */
+    private val fpLock = Any()
+
+    /**
+     * 读取区号学习结果。内容无法解析时返回空学习器并标记 [MetroTacLearner.unreadableSource]：
+     * 原值保留并另存副本，此学习器不会被 [save] 写回。
+     */
+    fun load(ctx: Context): MetroTacLearner = load(
+        { ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE) },
+        { ctx.getSharedPreferences(DataGuard.backupPrefsName(PREFS), Context.MODE_PRIVATE) },
+    )
+
+    /** [load] 的偏好操作部分：[prefs] 为学习结果所在偏好，[backup] 为损坏副本所在偏好 */
+    fun load(prefs: () -> SharedPreferences, backup: () -> SharedPreferences): MetroTacLearner {
+        var raw: String? = null
+        val r = runCatching {
+            raw = prefs().getString(KEY_TAC, null)
+            parseLearner(raw).getOrThrow()
+        }
+        r.onSuccess { DataGuard.markReadable(STORE_TAC); return it }
+        DataGuard.prefUnreadable(STORE_TAC, runCatching { backup() }.getOrNull(), KEY_TAC, raw, r.exceptionOrNull())
+        return MetroTacLearner().also { it.unreadableSource = true }
+    }
+
+    /** 区号学习结果的解析（[load] 的纯数据部分）：未保存过为空学习器，内容无法解析为失败 */
+    fun parseLearner(raw: String?): Result<MetroTacLearner> = runCatching { MetroTacLearner.fromJson(raw?.let { JSONObject(it) }) }
+
+    /** 保存区号学习结果；来自无法解析的存储（或该存储仍处于写入阻止状态）时跳过，不覆盖原值 */
     fun save(ctx: Context, l: MetroTacLearner) {
-        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString("tac", l.toJson().toString()).apply()
+        save(ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE), l)
+    }
+
+    /** [save] 的偏好操作部分；返回是否写入 */
+    fun save(prefs: SharedPreferences, l: MetroTacLearner): Boolean {
+        if (l.unreadableSource || DataGuard.isBlocked(STORE_TAC)) { DataGuard.skipped(STORE_TAC); return false }
+        prefs.edit().putString(KEY_TAC, l.toJson().toString()).apply()
+        return true
     }
 
     private fun fpFile(ctx: Context) = File(ctx.filesDir, "metro_fp.json")
 
-    /** 记一趟地铁的基站序列，按「行程 + 第几段」分开存，每段只留最近 60 趟 */
-    fun appendRide(ctx: Context, key: String, ride: JSONObject) = runCatching {
-        val f = fpFile(ctx)
-        val all = if (f.exists()) JSONObject(f.readText()) else JSONObject()
-        putRide(all, key, ride)
-        f.writeText(all.toString())
+    /**
+     * 读取存档全文（调用方持有 [fpLock]）：文件不存在为空对象；内容无法解析时原文件保留、另存副本，
+     * 阻止此后写入并返回 null。
+     */
+    fun readStore(f: File): JSONObject? {
+        if (!f.exists()) return JSONObject()
+        return runCatching { JSONObject(f.readText()) }
+            .onSuccess { DataGuard.markReadable(STORE_FP) }
+            .getOrElse { DataGuard.fileUnreadable(STORE_FP, f, it); null }
     }
+
+    /** 记一趟地铁的基站序列，按「行程 + 第几段」分开存，每段只留最近 60 趟 */
+    fun appendRide(ctx: Context, key: String, ride: JSONObject) = appendRide(fpFile(ctx), key, ride)
+
+    /**
+     * [appendRide] 的文件操作部分：加锁读取、追加、整体替换写入。
+     * 存档无法解析（或仍处于写入阻止状态）时不写入，返回失败；原文件不变。
+     */
+    fun appendRide(f: File, key: String, ride: JSONObject): Result<Unit> = runCatching {
+        synchronized(fpLock) {
+            val all = readStore(f) ?: throw IllegalStateException("乘车序列存档无法解析，已停止写入")
+            if (DataGuard.isBlocked(STORE_FP)) throw IllegalStateException("乘车序列存档处于写入阻止状态")
+            putRide(all, key, ride)
+            if (!DataGuard.writeAtomic(f, all.toString().toByteArray(Charsets.UTF_8))) throw java.io.IOException("乘车序列存档写入失败")
+        }
+    }.onFailure { DataGuard.warn("乘车序列未能存档：$key", it) }
 
     /** 存档内容中追加一趟乘车（[appendRide] 的纯数据部分）：每段只保留最近 [KEEP_RIDES] 趟 */
     fun putRide(all: JSONObject, key: String, ride: JSONObject) {
@@ -348,11 +411,11 @@ object MetroCells {
      * [isMetroTac] 不为空时同时读取行程记录，并按 [MetroEta.mergeRides] 与本机存档合并（同一天以行程记录为准）。
      */
     fun rides(ctx: Context, key: String, isMetroTac: ((Int?) -> Boolean)? = null): List<List<Pair<Long, Long>>> = runCatching {
-        val f = fpFile(ctx)
-        val stored = if (f.exists()) storedRides(JSONObject(f.readText()), key) else emptyList()
+        val all = synchronized(fpLock) { readStore(fpFile(ctx)) } ?: throw IllegalStateException("乘车序列存档无法解析")
+        val stored = storedRides(all, key)
         if (isMetroTac == null) stored.map { it.second }
         else MetroEta.mergeRides(stored, fromTraces(ctx, TripKeys.trip8OfKey(key), isMetroTac))
-    }.onFailure { android.util.Log.w("MetroCells", "读取乘车序列失败，本段按无历史处理：$key", it) }.getOrDefault(emptyList())
+    }.onFailure { DataGuard.warn("读取乘车序列失败，本段按无历史处理：$key", it) }.getOrDefault(emptyList())
 
     /**
      * 从 traces/日期_行程.jsonl 里抽出每天这趟地铁的地下基站序列（日期 → 序列；今天的不算，可能还没坐完）；
@@ -372,8 +435,7 @@ object MetroCells {
     }
 
     fun rideCount(ctx: Context): Int = runCatching {
-        val f = fpFile(ctx); if (!f.exists()) return 0
-        val all = JSONObject(f.readText())
+        val all = synchronized(fpLock) { readStore(fpFile(ctx)) } ?: return 0
         all.keys().asSequence().sumOf { all.optJSONArray(it)?.length() ?: 0 }
     }.getOrDefault(0)
 }

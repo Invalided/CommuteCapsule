@@ -2884,6 +2884,8 @@ class CommuteService : Service() {
     private var fpEtaAt = 0L
     private var metroRideOn = false
     private var metroRideKey = ""
+    /** 区号学习结果无法解析的记录只写一次 */
+    private var tacUnreadableLogged = false
     private var metroRideStart = 0L
     private var cellExitAt = 0L          // 基站判断出站的时刻（离开地下区号的第一次采样）
     private var lastUgAt = 0L            // 最后一次连着地下区号的采样时刻
@@ -2954,6 +2956,11 @@ class CommuteService : Service() {
         // 服务基站变化（首次读取不算），供离开出发地识别
         if (s.recorded) { if (cellSeen && departAt == 0L) { departDet.cellChange(s.t); afterDepartInput() }; cellSeen = true }
         val l = tacLearner ?: MetroCells.load(this).also { tacLearner = it }
+        if (l.unreadableSource && !tacUnreadableLogged) {
+            // 区号学习结果无法解析：原值已保留并另存副本，本进程不写回，地下区号暂按未学到处理
+            tacUnreadableLogged = true
+            TraceLog.event("data_unreadable", "store" to MetroCells.STORE_TAC)
+        }
         if (l.migrated) {
             l.migrated = false
             MetroCells.save(this, l)
@@ -3068,6 +3075,7 @@ class CommuteService : Service() {
             MetroCells.appendRide(this, metroRideKey, org.json.JSONObject()
                 .put("start", metroRideStart).put("end", System.currentTimeMillis())
                 .put("board", boardedAt).put("tacOk", tac != null).put("mt", true).put("join", joinLeg >= 0).put("seq", seq))
+                .onFailure { TraceLog.event("metro_fp_unsaved", "key" to metroRideKey, "blocked" to DataGuard.isBlocked(MetroCells.STORE_FP)) }
         }
         TraceLog.event("metro_cells", "tacOk" to (tac != null), "learned" to l.hasLearned(), "rides" to MetroCells.rideCount(this),
             "n" to l.lastRideSamples, "span" to l.lastRideSpanSec)

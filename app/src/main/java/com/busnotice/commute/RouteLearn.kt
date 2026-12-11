@@ -30,13 +30,23 @@ object RouteLearn {
     /** 指数平均，新样本占 30%；与按行程的车速规则一致 */
     fun blend(old: Double?, sample: Double): Double = if (old == null || old <= 0) sample else old * 0.7 + sample * 0.3
 
-    private fun rides(ctx: Context, key: String): List<Int> =
-        (ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("ride:$key", "") ?: "")
-            .split(',').mapNotNull { it.trim().toIntOrNull() }
+    private fun rawRides(ctx: Context, key: String): String =
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("ride:$key", "") ?: ""
 
+    private fun parseRides(raw: String): List<Int> = raw.split(',').mapNotNull { it.trim().toIntOrNull() }
+
+    private fun rides(ctx: Context, key: String): List<Int> = parseRides(rawRides(ctx, key))
+
+    /** 记一次乘车时长；已保存的记录中有无法解析的条目时不写入，原值保留并另存副本（见 [DataGuard]） */
+    @Synchronized
     fun recordRide(ctx: Context, key: String, minutes: Int) {
         if (minutes !in 1..180) return
-        val out = (rides(ctx, key) + minutes).takeLast(RIDE_KEEP)
+        val raw = rawRides(ctx, key)
+        val old = parseRides(raw)
+        if (!DataGuard.checkPref(ctx, PREFS, "ride:$key", raw, DataGuard.allTokensParsed(raw, ',', old.size))) {
+            DataGuard.skipped("$PREFS/ride:$key"); return
+        }
+        val out = (old + minutes).takeLast(RIDE_KEEP)
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString("ride:$key", out.joinToString(",")).apply()
     }
 
@@ -45,6 +55,7 @@ object RouteLearn {
     fun busSpeed(ctx: Context, key: String): Double? =
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getFloat("speed:$key", 0f).takeIf { it > 0f }?.toDouble()
 
+    @Synchronized
     fun recordBusSpeed(ctx: Context, key: String, mPerMin: Double) {
         if (mPerMin.isNaN() || mPerMin !in 80.0..700.0) return
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
@@ -82,10 +93,18 @@ object RouteLearn {
 
     fun formatSamples(list: List<BoardPoint.Sample>) = list.joinToString(";") { "${it.day},${it.lat},${it.lng},${it.accM},${it.weight}" }
 
-    /** 记一个上车样本并返回当前聚类结果；同一天只保留权重最高的一次 */
+    /**
+     * 记一个上车样本并返回当前聚类结果；同一天只保留权重最高的一次。
+     * 已保存的样本中有无法解析的条目时不写入（原值保留并另存副本，见 [DataGuard]），按已有样本返回聚类结果。
+     */
+    @Synchronized
     fun recordBoard(ctx: Context, key: String, s: BoardPoint.Sample): BoardPoint.Learned? {
         val sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val old = parseSamples(sp.getString("bp:$key", "") ?: "")
+        val raw = sp.getString("bp:$key", "") ?: ""
+        val old = parseSamples(raw)
+        if (!DataGuard.checkPref(ctx, PREFS, "bp:$key", raw, DataGuard.allTokensParsed(raw, ';', old.size))) {
+            DataGuard.skipped("$PREFS/bp:$key"); return BoardPoint.cluster(old)
+        }
         val same = old.firstOrNull { it.day == s.day }
         val list = if (same != null && same.weight >= s.weight) old else (old.filter { it.day != s.day } + s).takeLast(BOARD_KEEP)
         sp.edit().putString("bp:$key", formatSamples(list)).apply()
@@ -94,6 +113,7 @@ object RouteLearn {
 
     // ---------- 手动与自动上车判断的差异统计 ----------
     /** kind：false_auto（自动判断上车后用户点「未上车」）、manual_only（用户先于自动判断点「已上车」） */
+    @Synchronized
     fun recordMismatch(ctx: Context, scope: String, kind: String, source: String): Int {
         val sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val k = "bs:$scope|$kind|$source"

@@ -19,18 +19,30 @@ object Learn {
 
     private data class Entry(val day: Long, val minute: Int)
 
-    private fun entries(ctx: Context, tripId: String): List<Entry> =
-        (ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(key(tripId), "") ?: "")
-            .split(',').mapNotNull { e ->
-                val (d, m) = e.split(':').takeIf { it.size == 2 } ?: return@mapNotNull null
-                Entry(d.toLongOrNull() ?: return@mapNotNull null, m.toIntOrNull() ?: return@mapNotNull null)
-            }
+    private fun raw(ctx: Context, tripId: String): String =
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(key(tripId), "") ?: ""
 
-    /** 只在「确认是真坐车」后调用（见 CommuteService.commitBoard）；同一天重复记只保留第一次 */
+    private fun parseEntries(raw: String): List<Entry> =
+        raw.split(',').mapNotNull { e ->
+            val (d, m) = e.split(':').takeIf { it.size == 2 } ?: return@mapNotNull null
+            Entry(d.toLongOrNull() ?: return@mapNotNull null, m.toIntOrNull() ?: return@mapNotNull null)
+        }
+
+    private fun entries(ctx: Context, tripId: String): List<Entry> = parseEntries(raw(ctx, tripId))
+
+    /**
+     * 只在「确认是真坐车」后调用（见 CommuteService.commitBoard）；同一天重复记只保留第一次。
+     * 已保存的记录中有无法解析的条目时不写入，原值保留并另存副本（见 [DataGuard]）。
+     */
+    @Synchronized
     fun record(ctx: Context, tripId: String, millis: Long) {
         val t = Instant.ofEpochMilli(millis).atZone(ZoneId.systemDefault())
         val day = t.toLocalDate().toEpochDay()
-        val list = entries(ctx, tripId)
+        val raw = raw(ctx, tripId)
+        val list = parseEntries(raw)
+        if (!DataGuard.checkPref(ctx, PREFS, key(tripId), raw, DataGuard.allTokensParsed(raw, ',', list.size))) {
+            DataGuard.skipped("$PREFS/${key(tripId)}"); return
+        }
         if (list.any { it.day == day }) return
         val out = (list + Entry(day, t.hour * 60 + t.minute)).takeLast(KEEP)
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
@@ -82,6 +94,7 @@ object Learn {
     // ---------- 每段实际坐多久（从上车到走近下一段上车点，减掉换乘步行） ----------
     private const val RIDE = "learn_ride2"  // v2：旧样本的上车时刻记早了，作废
 
+    @Synchronized
     fun recordRide(ctx: Context, tripId: String, legIdx: Int, minutes: Int) {
         if (minutes !in 1..180) return
         val p = ctx.getSharedPreferences(RIDE, Context.MODE_PRIVATE)
@@ -109,6 +122,7 @@ object Learn {
             .takeIf { it > 0f }?.toDouble()
 
     /** 指数平均，新样本占 30%；离谱的样本（太慢/太快）不要 */
+    @Synchronized
     fun recordBusSpeed(ctx: Context, tripId: String, legIdx: Int, mPerMin: Double) {
         if (mPerMin.isNaN() || mPerMin !in 80.0..700.0) return
         val p = ctx.getSharedPreferences(BUS_SPEED, Context.MODE_PRIVATE)
@@ -127,6 +141,7 @@ object Learn {
         ctx.getSharedPreferences(METRO, Context.MODE_PRIVATE).getInt(key, 0)
 
     /** residualSec：实际 - 推算（已折到 ±半个间隔）；指数平均，新样本占 30% */
+    @Synchronized
     fun recordMetro(ctx: Context, key: String, residualSec: Int) {
         val p = ctx.getSharedPreferences(METRO, Context.MODE_PRIVATE)
         val old = p.getInt(key, 0)
