@@ -264,6 +264,20 @@ object MetroEta {
         return segs.maxByOrNull { it.size }?.takeIf { it.size >= 3 }
     }
 
+    /**
+     * 合并同一段地铁的历次乘车序列：[stored] 为本机存档（乘车日期 → 序列），[traced] 为从行程记录提取的序列（日期 → 序列）。
+     * 同一天两者都有时采用行程记录：存档序列在判定下车时截止，末尾的地下基站可能缺失，致使各趟的终点基站不一致，
+     * 终点稳定性检查不通过时 E1、沿线模型与驶离模型均为空；行程记录覆盖当天完整的地下时段，终点一致。
+     * 没有行程记录的日期（超出回看范围或记录不可读）仍采用存档。存档本身不做修改。
+     */
+    fun mergeRides(
+        stored: List<Pair<String, List<Pair<Long, Long>>>>,
+        traced: Map<String, List<Pair<Long, Long>>>,
+    ): List<List<Pair<Long, Long>>> {
+        val kept = stored.filter { (day, _) -> day !in traced }.map { it.second }
+        return kept + traced.toSortedMap().values
+    }
+
     fun parse(ride: JSONObject): List<Pair<Long, Long>>? {
         if (!ride.optBoolean("mt")) return null   // 未标记为地铁的记录可能混有地面基站，跳过
         val a = ride.optJSONArray("seq") ?: return null
@@ -301,39 +315,43 @@ object MetroCells {
 
     /**
      * E1 用：这一段学到的「基站 → 离下车站还有多少毫秒」。
-     * [isMetroTac] 不为空（这趟行程只有一段地铁）时，再从每天的行程记录里补：只取连着地铁地下区号的基站，
-     * 未打地铁标记的历史记录也可据此使用。
+     * [isMetroTac] 不为空（这趟行程只有一段地铁）时，同时读取每天的行程记录：只取连着地铁地下区号的基站，
+     * 同一天以行程记录为准，未打地铁标记的历史记录也可据此使用。
      */
     fun eta(ctx: Context, key: String, isMetroTac: ((Int?) -> Boolean)? = null): Map<Long, Long> =
         runCatching { MetroEta.build(rides(ctx, key, isMetroTac)) }.getOrDefault(emptyMap())
 
-    /** 这一段历次乘车的地下基站序列（本机存档 + 行程记录补充），供 E1 与沿线 HMM 学习。 */
+    /**
+     * 这一段历次乘车的地下基站序列，供 E1、沿线 HMM 与上车站驶离模型学习。
+     * [isMetroTac] 不为空时同时读取行程记录，并按 [MetroEta.mergeRides] 与本机存档合并（同一天以行程记录为准）。
+     */
     fun rides(ctx: Context, key: String, isMetroTac: ((Int?) -> Boolean)? = null): List<List<Pair<Long, Long>>> = runCatching {
-        val rides = ArrayList<List<Pair<Long, Long>>>()
-        val days = HashSet<String>()
+        val stored = ArrayList<Pair<String, List<Pair<Long, Long>>>>()
         val f = fpFile(ctx)
         if (f.exists()) JSONObject(f.readText()).optJSONArray(key)?.let { arr ->
-            for (i in 0 until arr.length()) arr.optJSONObject(i)?.let(MetroEta::parse)?.let {
-                rides += it; days += java.time.Instant.ofEpochMilli(it.first().second).atZone(java.time.ZoneId.systemDefault()).toLocalDate().toString()
+            for (i in 0 until arr.length()) arr.optJSONObject(i)?.let(MetroEta::parse)?.takeIf { it.isNotEmpty() }?.let {
+                stored += java.time.Instant.ofEpochMilli(it.first().second).atZone(java.time.ZoneId.systemDefault()).toLocalDate().toString() to it
             }
         }
-        if (isMetroTac != null) rides += fromTraces(ctx, key.substringBefore(':'), isMetroTac, days)
-        rides
+        if (isMetroTac == null) stored.map { it.second }
+        else MetroEta.mergeRides(stored, fromTraces(ctx, key.substringBefore(':'), isMetroTac))
     }.getOrDefault(emptyList())
 
     /**
-     * 从 traces/日期_行程.jsonl 里抽出每天这趟地铁的地下基站序列（今天的不算，可能还没坐完）；
+     * 从 traces/日期_行程.jsonl 里抽出每天这趟地铁的地下基站序列（日期 → 序列；今天的不算，可能还没坐完）；
      * 只回看最近 [TraceStore.LEARN_DAYS] 天。
      */
-    fun fromTraces(ctx: Context, trip8: String, isMetroTac: (Int?) -> Boolean, skipDays: Set<String>): List<List<Pair<Long, Long>>> {
+    fun fromTraces(ctx: Context, trip8: String, isMetroTac: (Int?) -> Boolean): Map<String, List<Pair<Long, Long>>> {
         val today = java.time.LocalDate.now().toString()
         val from = TraceStore.learnFrom()
-        val files = File(ctx.filesDir, "traces").listFiles { x -> x.name.endsWith("_$trip8.jsonl") } ?: return emptyList()
-        return files.mapNotNull { file ->
+        val files = File(ctx.filesDir, "traces").listFiles { x -> x.name.endsWith("_$trip8.jsonl") } ?: return emptyMap()
+        val out = HashMap<String, List<Pair<Long, Long>>>()
+        for (file in files) {
             val day = file.name.substringBefore('_')
-            if (day == today || day < from || day in skipDays) return@mapNotNull null
-            runCatching { MetroEta.traceRide(TraceStore.readLines(ctx, file), isMetroTac) }.getOrNull()
+            if (day == today || day < from) continue
+            runCatching { MetroEta.traceRide(TraceStore.readLines(ctx, file), isMetroTac) }.getOrNull()?.let { out[day] = it }
         }
+        return out
     }
 
     fun rideCount(ctx: Context): Int = runCatching {

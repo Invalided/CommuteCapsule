@@ -2744,7 +2744,7 @@ class CommuteService : Service() {
                 stationCache[key] = runCatching { MetroEta.stationCells(rides) }.getOrDefault(emptySet())
                 runCatching { DepartModel.learn(rides) }.getOrNull()?.let { departCache[key] = it } ?: departCache.remove(key)
                 etaCache[key] = m
-                withContext(Dispatchers.Main) { TraceLog.event("fp_eta_load", "key" to key, "cells" to m.size, "hmm" to (line?.size ?: 0),
+                withContext(Dispatchers.Main) { TraceLog.event("fp_eta_load", "key" to key, "rides" to rides.size, "cells" to m.size, "hmm" to (line?.size ?: 0),
                     "depart" to (departCache[key]?.station?.size ?: 0)) }
             }
         }

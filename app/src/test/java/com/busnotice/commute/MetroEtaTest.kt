@@ -61,4 +61,41 @@ class MetroEtaTest {
         val r = MetroEta.traceRide(lines) { it == ug }!!
         assertEquals(listOf(200L to 1_000L, 300L to 60_000L, 400L to 90_000L), r)
     }
+
+    /** 存档序列在判定下车时截止：终点基站在 8 与 9 之间交替，终点稳定性检查不通过 */
+    private fun truncated(day: Int, last: Long): List<Pair<Long, Long>> {
+        val t0 = day * 1_000_000L
+        val head = listOf(1L to t0, 2L to t0 + 300_000L, 8L to t0 + 900_000L)
+        return if (last == 9L) head + (9L to t0 + 960_000L) else head
+    }
+
+    /** 行程记录提取的完整序列：覆盖至终点基站 */
+    private fun full(day: Int): List<Pair<Long, Long>> {
+        val t0 = day * 1_000_000L
+        return listOf(1L to t0, 2L to t0 + 310_000L, 8L to t0 + 910_000L, 9L to t0 + 970_000L)
+    }
+
+    @Test fun truncatedStoredRidesAloneYieldNoModel() {
+        val stored = (1..6).map { truncated(it, if (it % 2 == 1) 9L else 8L) }
+        assertTrue(MetroEta.build(stored).isEmpty())
+    }
+
+    @Test fun tracedRideReplacesStoredRideOfSameDay() {
+        val stored = (1..6).map { "d$it" to truncated(it, if (it % 2 == 1) 9L else 8L) }
+        val traced = mapOf("d2" to full(2), "d4" to full(4), "d6" to full(6))
+        assertTrue(MetroEta.build(stored.map { it.second }).isEmpty())
+        val merged = MetroEta.mergeRides(stored, traced)
+        assertEquals(6, merged.size)
+        assertTrue(merged.all { it.last().first == 9L })
+        val m = MetroEta.build(merged)
+        assertEquals(0L, m[9L])
+        assertTrue(m.size >= 3)
+    }
+
+    @Test fun storedRidesWithoutTraceAreKept() {
+        val stored = listOf("d1" to truncated(1, 9L), "d2" to truncated(2, 8L))
+        val merged = MetroEta.mergeRides(stored, mapOf("d3" to full(3)))
+        assertEquals(listOf(truncated(1, 9L), truncated(2, 8L), full(3)), merged)
+        assertEquals(stored.map { it.second }, MetroEta.mergeRides(stored, emptyMap()))
+    }
 }
