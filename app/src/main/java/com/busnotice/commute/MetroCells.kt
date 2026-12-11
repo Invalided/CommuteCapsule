@@ -1,6 +1,7 @@
 package com.busnotice.commute
 
 import android.content.Context
+import com.busnotice.commute.engine.LearnRules
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -205,15 +206,18 @@ class MetroFpRecorder {
 object MetroEta {
     const val MIN_RIDES = 3
 
+    /** 终点稳定性下限，与沿线模型、驶离模型共用 [LearnRules.TERMINAL_SHARE_PCT] */
+    const val TERMINAL_SHARE_PCT = LearnRules.TERMINAL_SHARE_PCT
+
     /** rides：每趟按顺序的 (基站号, 第一次见到的毫秒) */
     fun build(rides: List<List<Pair<Long, Long>>>): Map<Long, Long> {
         val ok = rides.filter { it.size >= 3 }
         if (ok.size < MIN_RIDES) return emptyMap()
-        val term = ok.groupingBy { it.last().first }.eachCount().maxByOrNull { it.value } ?: return emptyMap()
-        if (term.value * 10 < ok.size * 6) return emptyMap()   // 终点不稳定（60% 以下）不学
+        // 终点不稳定（占比低于 TERMINAL_SHARE_PCT）不学
+        val term = LearnRules.stableTerminal(ok) ?: return emptyMap()
         val rem = HashMap<Long, MutableList<Long>>()
         for (r in ok) {
-            val tEnd = r.firstOrNull { it.first == term.key }?.second ?: continue
+            val tEnd = r.firstOrNull { it.first == term }?.second ?: continue
             for ((e, t) in r) if (t <= tEnd) rem.getOrPut(e) { ArrayList() } += tEnd - t
         }
         return rem.filterValues { it.size >= 2 }.mapValues { (_, v) -> v.sorted()[v.size / 2] }
@@ -290,7 +294,7 @@ object MetroEta {
 /** 本机存取（不进仓库、不上传） */
 object MetroCells {
     private const val PREFS = "metro_cells"
-    private const val KEEP_RIDES = 60
+    const val KEEP_RIDES = 60
 
     fun load(ctx: Context): MetroTacLearner = runCatching {
         MetroTacLearner.fromJson(ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("tac", null)?.let { JSONObject(it) })
@@ -306,11 +310,29 @@ object MetroCells {
     fun appendRide(ctx: Context, key: String, ride: JSONObject) = runCatching {
         val f = fpFile(ctx)
         val all = if (f.exists()) JSONObject(f.readText()) else JSONObject()
+        putRide(all, key, ride)
+        f.writeText(all.toString())
+    }
+
+    /** 存档内容中追加一趟乘车（[appendRide] 的纯数据部分）：每段只保留最近 [KEEP_RIDES] 趟 */
+    fun putRide(all: JSONObject, key: String, ride: JSONObject) {
         val arr = all.optJSONArray(key) ?: JSONArray()
         arr.put(ride)
         while (arr.length() > KEEP_RIDES) arr.remove(0)
         all.put(key, arr)
-        f.writeText(all.toString())
+    }
+
+    /**
+     * 存档内容中某一段的乘车序列（[rides] 的纯数据部分）：(乘车日期, 序列)，日期按 [zone] 计。
+     * 未标记为地铁或序列为空的记录跳过，不影响其余记录。
+     */
+    fun storedRides(all: JSONObject, key: String, zone: java.time.ZoneId = java.time.ZoneId.systemDefault()): List<Pair<String, List<Pair<Long, Long>>>> {
+        val out = ArrayList<Pair<String, List<Pair<Long, Long>>>>()
+        val arr = all.optJSONArray(key) ?: return out
+        for (i in 0 until arr.length()) arr.optJSONObject(i)?.let(MetroEta::parse)?.takeIf { it.isNotEmpty() }?.let {
+            out += java.time.Instant.ofEpochMilli(it.first().second).atZone(zone).toLocalDate().toString() to it
+        }
+        return out
     }
 
     /**
@@ -326,16 +348,11 @@ object MetroCells {
      * [isMetroTac] 不为空时同时读取行程记录，并按 [MetroEta.mergeRides] 与本机存档合并（同一天以行程记录为准）。
      */
     fun rides(ctx: Context, key: String, isMetroTac: ((Int?) -> Boolean)? = null): List<List<Pair<Long, Long>>> = runCatching {
-        val stored = ArrayList<Pair<String, List<Pair<Long, Long>>>>()
         val f = fpFile(ctx)
-        if (f.exists()) JSONObject(f.readText()).optJSONArray(key)?.let { arr ->
-            for (i in 0 until arr.length()) arr.optJSONObject(i)?.let(MetroEta::parse)?.takeIf { it.isNotEmpty() }?.let {
-                stored += java.time.Instant.ofEpochMilli(it.first().second).atZone(java.time.ZoneId.systemDefault()).toLocalDate().toString() to it
-            }
-        }
+        val stored = if (f.exists()) storedRides(JSONObject(f.readText()), key) else emptyList()
         if (isMetroTac == null) stored.map { it.second }
-        else MetroEta.mergeRides(stored, fromTraces(ctx, key.substringBefore(':'), isMetroTac))
-    }.getOrDefault(emptyList())
+        else MetroEta.mergeRides(stored, fromTraces(ctx, TripKeys.trip8OfKey(key), isMetroTac))
+    }.onFailure { android.util.Log.w("MetroCells", "读取乘车序列失败，本段按无历史处理：$key", it) }.getOrDefault(emptyList())
 
     /**
      * 从 traces/日期_行程.jsonl 里抽出每天这趟地铁的地下基站序列（日期 → 序列；今天的不算，可能还没坐完）；
@@ -344,7 +361,7 @@ object MetroCells {
     fun fromTraces(ctx: Context, trip8: String, isMetroTac: (Int?) -> Boolean): Map<String, List<Pair<Long, Long>>> {
         val today = java.time.LocalDate.now().toString()
         val from = TraceStore.learnFrom()
-        val files = File(ctx.filesDir, "traces").listFiles { x -> x.name.endsWith("_$trip8.jsonl") } ?: return emptyMap()
+        val files = File(ctx.filesDir, "traces").listFiles { x -> x.name.endsWith(TripKeys.traceSuffixOf8(trip8)) } ?: return emptyMap()
         val out = HashMap<String, List<Pair<Long, Long>>>()
         for (file in files) {
             val day = file.name.substringBefore('_')

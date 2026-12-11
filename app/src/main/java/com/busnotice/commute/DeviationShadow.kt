@@ -167,17 +167,17 @@ class DeviationShadow(private val scope: CoroutineScope) {
     private fun load(ctx: Context, trip: Trip): Loaded {
         val learner = MetroCells.load(ctx)
         val metro: (Int?) -> Boolean = { learner.isMetroTac(it) }
-        val trip8 = trip.id.take(8)
+        val trip8 = TripKeys.trip8(trip.id)
         val today = LocalDate.now()
         val from = today.minusDays(DeviationConfig.HISTORY_DAYS).toString()
         val dir = TraceStore.dir(ctx)
-        val history = TraceStore.files(ctx).filter { it.name.endsWith("_$trip8.jsonl") }.mapNotNull { f ->
+        val history = TraceStore.files(ctx).filter { it.name.endsWith(TripKeys.traceSuffixOf8(trip8)) }.mapNotNull { f ->
             val day = f.name.substringBefore('_')
             if (day >= today.toString() || day < from) return@mapNotNull null
             runCatching { DeviationTrace.parse(TraceStore.readLines(ctx, f)) }.getOrNull()
         }
         val model = DeviationModel.learn(history, planPoints(trip), metro)
-        val current = runCatching { DeviationTrace.current(TraceStore.readLines(ctx, File(dir, "${today}_$trip8.jsonl"))) }.getOrNull()
+        val current = runCatching { DeviationTrace.current(TraceStore.readLines(ctx, File(dir, TripKeys.traceFileName(today.toString(), trip.id)))) }.getOrNull()
         val start = current?.startAt ?: System.currentTimeMillis()
         val d = DeviationDetector(model, start)
         var n = 0

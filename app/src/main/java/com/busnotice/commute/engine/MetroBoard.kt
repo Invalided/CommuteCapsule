@@ -77,6 +77,9 @@ class DepartModel(val station: Set<Long>, val line: MetroLine) {
     fun isStation(enb: Long) = enb in station
 
     companion object {
+        /** 终点稳定性下限，与 E1 到站模型、沿线模型共用 [LearnRules.TERMINAL_SHARE_PCT] */
+        const val TERMINAL_SHARE_PCT = LearnRules.TERMINAL_SHARE_PCT
+
         /** 上车站与第一段区间之间的典型间隔下限：小于此值时无法可靠区分站内与区间，不建立模型 */
         const val MIN_GAP_MS = 90_000L
         /** 只在剩余时间最长的若干基站内寻找上车站边界 */
@@ -85,7 +88,7 @@ class DepartModel(val station: Set<Long>, val line: MetroLine) {
         /**
          * 由历史乘车学习。rides：每趟按时间排列的 (基站号, 首次出现毫秒)。
          *
-         * 1. 终点取出现最多的末位基站（与 [MetroLine.learn] 一致，需 ≥ 60%）；
+         * 1. 终点取出现最多的末位基站（与 [MetroLine.learn] 一致，经 [LearnRules.stableTerminal] 判定）；
          * 2. 每个基站取「首次出现 → 到达终点」剩余时间的中位数（至少 2 趟），按剩余时间从大到小排列；
          *    此处不区分每趟的起始基站，因此不受记录起点（进站时或上车后）不同的影响；
          * 3. 上车站基站在进站与候车期间出现，剩余时间包含候车，与第一段区间之间有明显间隔：
@@ -94,11 +97,10 @@ class DepartModel(val station: Set<Long>, val line: MetroLine) {
         fun learn(rides: List<List<Pair<Long, Long>>>): DepartModel? {
             val ok = rides.filter { it.size >= 3 }
             if (ok.size < MetroLine.MIN_RIDES) return null
-            val term = ok.groupingBy { it.last().first }.eachCount().maxByOrNull { it.value } ?: return null
-            if (term.value * 10 < ok.size * 6) return null
+            val term = LearnRules.stableTerminal(ok) ?: return null
             val rem = HashMap<Long, MutableList<Long>>()
             for (r in ok) {
-                val tEnd = r.firstOrNull { it.first == term.key }?.second ?: continue
+                val tEnd = r.firstOrNull { it.first == term }?.second ?: continue
                 for ((e, t) in r) if (t <= tEnd) rem.getOrPut(e) { ArrayList() } += tEnd - t
             }
             val med = rem.filterValues { it.size >= 2 }.mapValues { (_, v) -> v.sorted()[v.size / 2] }

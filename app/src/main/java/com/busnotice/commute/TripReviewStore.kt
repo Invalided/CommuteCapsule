@@ -107,7 +107,7 @@ object TripReviewStore {
     /** 行程结束事件：到达后结束、手动结束、乘车结束后的末段记录结束 */
     private val END_EVENTS = setOf("finish", "stop", "user_end", "tail_end")
 
-    private fun suffix(trip: Trip) = "_${trip.id.take(8)}.jsonl"
+    private fun suffix(trip: Trip) = TripKeys.traceSuffix(trip.id)
 
     /** 该行程有记录的日期，最新在前 */
     fun days(ctx: Context, trip: Trip): List<String> =
@@ -127,12 +127,12 @@ object TripReviewStore {
         val mi = trip.legs.indexOfFirst { it.isMetroOnly() }
         val ref = if (mi < 0) null else runCatching {
             val single = trip.legs.count { it.isMetroOnly() } == 1
-            TripTruth.learnLine(MetroCells.rides(ctx, trip.id.take(8) + ":" + mi, if (single) ({ t: Int? -> learner.isMetroTac(t) }) else null))
+            TripTruth.learnLine(MetroCells.rides(ctx, TripKeys.legKey(trip.id, mi), if (single) ({ t: Int? -> learner.isMetroTac(t) }) else null))
         }.getOrNull()
         val from = ((trip.startMinute - trip.warmupMin).coerceAtLeast(0)) / 60
         val to = (trip.endMinute / 60 + 3).coerceAtMost(24)
         return TruthCfg(
-            key = trip.id.take(8), name = trip.name, fromHour = from, toHour = to, legs = legs,
+            key = TripKeys.trip8(trip.id), name = trip.name, fromHour = from, toHour = to, legs = legs,
             isMetroTac = { learner.isMetroTac(it) }, arrivePoint = legs.lastOrNull()?.alight,
             lineEnbs = ref?.lineEnbs, originEnbs = ref?.originEnbs.orEmpty(), termEnbs = ref?.termEnbs.orEmpty(),
         )
@@ -213,7 +213,7 @@ object ReviewFeedback {
     const val BEFORE = "before"
     const val AFTER = "after"
 
-    private fun key(trip: Trip, day: String, node: String) = "$day|${trip.id.take(8)}|$node"
+    private fun key(trip: Trip, day: String, node: String) = "$day|${TripKeys.trip8(trip.id)}|$node"
 
     fun get(ctx: Context, trip: Trip, day: String, node: String): String? =
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(key(trip, day, node), null)

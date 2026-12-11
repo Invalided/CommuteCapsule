@@ -19,20 +19,22 @@ class MetroLine(val order: List<Long>, val remMs: LongArray, aliases: Map<Long, 
     companion object {
         const val MIN_RIDES = 3
 
+        /** 终点稳定性下限，与 E1 到站模型、驶离模型共用 [LearnRules.TERMINAL_SHARE_PCT] */
+        const val TERMINAL_SHARE_PCT = LearnRules.TERMINAL_SHARE_PCT
+
         /**
          * rides：每趟按时间排列的 (基站号, 首次出现毫秒)。
-         * 终点取出现最多的末位基站（需 ≥ 60%），起点取出现最多的首位基站。
+         * 终点取出现最多的末位基站（占比不低于 [TERMINAL_SHARE_PCT]），起点取出现最多的首位基站。
          * 每个基站的剩余时间取各趟中位数（至少 2 趟出现）；起点的剩余时间按「下一位置 + 相邻位置间隔中位数」估算，不含候车时间。
          */
         fun learn(rides: List<List<Pair<Long, Long>>>): MetroLine? {
             val ok = rides.filter { it.size >= 3 }
             if (ok.size < MIN_RIDES) return null
-            val term = ok.groupingBy { it.last().first }.eachCount().maxByOrNull { it.value } ?: return null
-            if (term.value * 10 < ok.size * 6) return null
+            val term = LearnRules.stableTerminal(ok) ?: return null
             val origin = ok.groupingBy { it.first().first }.eachCount().maxByOrNull { it.value }!!.key
             val rem = HashMap<Long, MutableList<Long>>()
             for (r in ok) {
-                val tEnd = r.firstOrNull { it.first == term.key }?.second ?: continue
+                val tEnd = r.firstOrNull { it.first == term }?.second ?: continue
                 for ((e, t) in r) if (t <= tEnd && e != origin) rem.getOrPut(e) { ArrayList() } += tEnd - t
             }
             val med = rem.filterValues { it.size >= 2 }.mapValues { (_, v) -> v.sorted()[v.size / 2] }
