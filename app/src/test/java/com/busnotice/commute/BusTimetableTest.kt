@@ -27,4 +27,12 @@ class BusTimetableTest {
         val messy = days.keys.mapIndexed { i, d -> d to listOf(m(19, 0) + (i * 7) % 40) }.toMap()
         assertNull(BusTimetable.predictFrom(messy, LocalDate.of(2025, 3, 21), m(18, 55)))
     }
+
+    @Test fun earlyOutlierDoesNotHideMainBus() {
+        // 多数天 19:40–19:42 到，个别天有一班 19:25 的异常早到（虚构）
+        val withOutlier = days.keys.mapIndexed { i, d -> d to listOf(if (i < 2) m(19, 25 + i) else m(19, 40 + i % 3)) }.toMap()
+        val p = BusTimetable.predictFrom(withOutlier, LocalDate.of(2025, 3, 21), m(19, 20))!!
+        assertEquals(m(19, 40), p.lo)
+        assertEquals(m(19, 42), p.hi)
+    }
 }

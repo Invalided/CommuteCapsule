@@ -22,6 +22,8 @@ object BusTimetable {
     private const val MIN_DAYS = 3
     private const val MAX_SPREAD_MIN = 6
     private const val MAX_AHEAD_MIN = 70
+    /** 窄窗凑不够天数时放宽到的窗宽（分钟），此时须覆盖至少一半的天数 */
+    private const val WIDE_SPREAD_MIN = 12
 
     /** key → (日期 → 当天到站时刻（分钟）列表) */
     private var cache: Map<String, Map<LocalDate, List<Int>>> = emptyMap()
@@ -61,21 +63,30 @@ object BusTimetable {
         Pred(t.toLocalDate().atStartOfDay(zone).plusMinutes(p.mid.toLong()).toInstant().toEpochMilli(), p.lo, p.hi, p.days)
     }.getOrNull()
 
-    /** 纯计算，方便单测：返回 (中位分钟, 最早, 最晚, 天数) */
+    /**
+     * 纯计算，方便单测：返回 (中位分钟, 最早, 最晚, 天数)。
+     *
+     * 每个同类日子取「现在之后的第一班」，在这些时刻中找最早的一个时间窗，要求窗内天数达到门槛：
+     * 先按 [MAX_SPREAD_MIN] 宽的窗、至少三分之一的天数；不满足时放宽到 [WIDE_SPREAD_MIN]、至少一半的天数。
+     * 个别天的异常早到（数据源误报、加班车）只占少数，凑不够门槛，不会挡住多数天落在的那一班。
+     */
     fun predictFrom(byDay: Map<LocalDate, List<Int>>, today: LocalDate, nowMin: Int): Pred4? {
         val weekend = today.dayOfWeek.value >= 6
         val next = byDay.filterKeys { it < today && (it.dayOfWeek.value >= 6) == weekend }.values
             .mapNotNull { l -> l.firstOrNull { it >= nowMin - 1 }?.takeIf { it - nowMin <= MAX_AHEAD_MIN } }
             .sorted()
         if (next.size < MIN_DAYS) return null
-        // 去掉最早和最晚各 1 个（≥5 天时），剩下的要挤在 6 分钟内才算「准点」
-        val core = if (next.size >= 5) next.subList(1, next.size - 1) else next
-        // 各天的「下一班」可能落在两班上（有的天早一班已过）：取最早那一簇
-        val first = core.first()
-        val cluster = core.filter { it - first <= MAX_SPREAD_MIN }
-        if (cluster.size < MIN_DAYS || cluster.size * 2 < core.size) return null
-        val mid = cluster[cluster.size / 2]
-        return Pred4(mid, cluster.first(), cluster.last(), cluster.size)
+        return earliestWindow(next, MAX_SPREAD_MIN, maxOf(MIN_DAYS, (next.size + 2) / 3))
+            ?: earliestWindow(next, WIDE_SPREAD_MIN, maxOf(MIN_DAYS, (next.size + 1) / 2))
+    }
+
+    /** 已排序的时刻中，最早一个宽 [spread] 分钟、至少含 [need] 个时刻的窗；没有则返回 null */
+    private fun earliestWindow(sorted: List<Int>, spread: Int, need: Int): Pred4? {
+        for (i in sorted.indices) {
+            val w = sorted.subList(i, sorted.size).takeWhile { it - sorted[i] <= spread }
+            if (w.size >= need) return Pred4(w[w.size / 2], w.first(), w.last(), w.size)
+        }
+        return null
     }
 
     data class Pred4(val mid: Int, val lo: Int, val hi: Int, val days: Int)
