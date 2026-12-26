@@ -41,11 +41,29 @@ class RouteTotalTest {
     }
 
     @Test fun unknownOnlyWithoutDeparture() {
-        val t = routeTotal(cut.copy(startAt = null, departAt = null), 2)
-        assertEquals("全程时长未知", t.head)
+        val none = cut.copy(startAt = null, departAt = null, inAt = null, legBoard = listOf(null, null))
+        assertEquals("全程时长未知", routeTotal(none, 2).head)
+        // 无离开与启动时刻时，以首个进站或上车时刻作为出门
+        assertEquals(at(8, 4), cut.copy(startAt = null, departAt = null).leaveAt)
         for (d in listOf(cut, cut.copy(legBoard = listOf(null, null), legAlight = listOf(null, null)))) {
             assertFalse(routeTotal(d, 2).head.contains("未知"))
         }
+    }
+
+    /** 中断恢复后误记了晚于上车的离开时刻：不采用，出门取启动时刻，全程与各段均不为负 */
+    @Test fun lateDepartAfterRestoreIsIgnored() {
+        val d = TripReviewStore.Day(
+            day = day, startAt = at(18, 0, 0), inAt = at(18, 0, 0), outAt = null, nodes = emptyList(), hasTruth = true, rerun = false,
+            legBoard = listOf(at(18, 3, 0), at(18, 30, 0)), legAlight = listOf(at(18, 20, 0), at(18, 58, 0)), endAt = at(19, 0, 0),
+            busStopAt = at(18, 28, 0), departAt = at(18, 40, 0), departBy = "start_away",
+        )
+        assertEquals(at(18, 0, 0), d.leaveAt)
+        val t = routeTotal(d, 2)
+        assertEquals("全程 1 小时", t.head)
+        assertEquals("18:00 出门 · 19:00 到达", t.sub)
+        val pts = listOfNotNull(d.leaveAt, d.legBoard[0], d.legAlight[0], d.legBoard[1], d.legAlight[1], d.endAt)
+        assertTrue(pts.zipWithNext().all { (a, b) -> b >= a })
+        assertTrue(TripReviewStore.departNote(d).contains("未采用"))
     }
 
     @Test fun wordingAvoidsColloquialPronouns() {

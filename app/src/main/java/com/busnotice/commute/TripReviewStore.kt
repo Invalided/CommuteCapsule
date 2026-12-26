@@ -49,12 +49,24 @@ object TripReviewStore {
         val endMissing: String? = null,
         val cutAt: Long? = null,
     ) {
-        /** 「出门」所用时刻：识别出的离开时刻，未识别时取胶囊启动时刻 */
-        val leaveAt: Long? get() = departAt ?: startAt
+        /** 首个乘车相关时刻：到公交站、进地铁站、各段上车中最早者；均未记录时为 null */
+        val firstMoveAt: Long? get() = firstMove(busStopAt, inAt, legBoard)
+        /** 采用的离开时刻：识别出的离开时刻晚于首个乘车相关时刻超过 [DEPART_SLACK_MS] 时不采用（如进程中断恢复后误记的离开） */
+        val departUsed: Long? get() = departAt?.takeIf { d -> firstMoveAt.let { it == null || d <= it + DEPART_SLACK_MS } }
+        /** 「出门」所用时刻（时间轴、路线条、全程共用）：采用的离开时刻；否则取本趟启动时刻与首个乘车相关时刻中较早者 */
+        val leaveAt: Long? get() = departUsed ?: listOfNotNull(startAt, firstMoveAt).minOrNull()
     }
 
+    /** 离开时刻晚于首个乘车相关时刻的容差：参考进站时刻与步行判定之间的正常偏差 */
+    private const val DEPART_SLACK_MS = 90_000L
+
+    private fun firstMove(busStopAt: Long?, inAt: Long?, legBoard: List<Long?>): Long? = (listOf(busStopAt, inAt) + legBoard).filterNotNull().minOrNull()
+
     /** 「出门」节点的说明文字 */
-    fun departNote(d: Day): String = if (d.departAt == null) "未识别离家，取启动时刻" else "依据：" + when (d.departBy) {
+    fun departNote(d: Day): String = if (d.departUsed == null) {
+        (if (d.departAt != null) "记录的离开时刻晚于进站或上车，未采用" else "未识别离开") +
+            if (d.leaveAt != null && d.leaveAt == d.startAt) "；取启动时刻" else "；取首个进站或上车时刻"
+    } else "依据：" + when (d.departBy) {
         DepartDetector.BY_WIFI -> "Wi-Fi 断开后持续步行"
         DepartDetector.BY_MOVE -> "持续步行且位置移动"
         DepartDetector.BY_CELL -> "持续步行且基站变化"
@@ -95,11 +107,6 @@ object TripReviewStore {
 
     private fun clock(t: Long): String = java.time.Instant.ofEpochMilli(t).atZone(java.time.ZoneId.systemDefault()).toLocalTime()
         .let { "%02d:%02d".format(it.hour, it.minute) }
-
-    /** 当天记录中的离开出发地事件：取第一条（时刻, 依据） */
-    fun departOf(rows: List<org.json.JSONObject>): Pair<Long, String>? =
-        rows.firstOrNull { it.optString("k") == "ev" && it.optString("e") == "depart" && it.optLong("at") > 0L }
-            ?.let { it.getLong("at") to it.optString("by") }
 
     /** 进程内缓存：（行程、日期、记录文件长度）→ 结果；记录追加后自动失效 */
     private val cache = java.util.concurrent.ConcurrentHashMap<String, Day>()
@@ -181,7 +188,6 @@ object TripReviewStore {
         val rows = TripReview.parse(TraceStore.readLines(ctx, f))
         if (rows.isEmpty()) return null
         val tr = runCatching { TripTruth.of(cfg, rows) }.getOrNull()
-        val startAt = rows.firstOrNull { it.optString("k") == "ev" && it.optString("e") == "start" }?.getLong("t")
         val re = if (withRerun) rerun(ctx, trip, cfg, day, rows) else null
         val ended = rows.any { it.optString("k") == "ev" && it.optString("e") in END_EVENTS }
         val nodes = TripReview.nodes(cfg, rows, tr).map { n -> re?.get(n.id)?.let { n.copy(rerunAt = it) } ?: n }.map { n ->
@@ -191,7 +197,9 @@ object TripReviewStore {
                 ?.let { (o, tap) -> n.copy(shadow = o, tapAt = tap) } ?: n
         }
         val lt = runCatching { TripReview.legTimes(cfg, rows, tr) }.getOrNull()
-        val dep = departOf(rows)
+        // 启动与离开均限定在本趟：同一天先有误启动或已结束的另一趟时，不取其启动与离开
+        val startAt = TripReview.tripStartAt(rows, firstMove(lt?.busStop, tr?.v?.get("in"), lt?.board.orEmpty()))
+        val dep = TripReview.departIn(rows, startAt)
         return Day(day, startAt, tr?.v?.get("in"), tr?.v?.get("out"), nodes, tr != null, re != null,
             legBoard = lt?.board.orEmpty(), legAlight = lt?.alight.orEmpty(), endAt = lt?.end, busStopAt = lt?.busStop, ended = ended,
             departAt = dep?.first, departBy = dep?.second,

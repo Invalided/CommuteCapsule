@@ -191,4 +191,19 @@ class TripTimesTest {
         rows += step(at(3, 5), n + 11)
         assertEquals(at(2), TripReview.walkEnd(rows, at(0), at(5)))
     }
+    /** 本趟范围：误启动后重开、被杀后恢复属于同一趟；已结束后另开的一趟或间隔过久的手动开始为新的一趟 */
+    @Test
+    fun tripStartsSeparateTripsOnly() {
+        val rows = sorted(listOf(
+            ev(at(0), "start"), ev(at(0, 1), "false_start"), ev(at(0, 2), "finish"),
+            ev(at(1), "start"), ev(at(5), "boarded", "leg" to 0, "at" to at(5)),
+            ev(at(20), "start"), ev(at(20, 1), "run", "restart" to true), ev(at(20, 1), "diag", "msg" to TripReview.RESUMED_MSG + "：第 2 段"),
+            ev(at(40), "tail_end"), ev(at(40), "finish"),
+            ev(at(45), "start"), ev(at(46), "user_end"),
+            ev(at(300), "start"),
+        ))
+        assertEquals(listOf(at(0), at(45), at(300)), TripReview.tripStarts(rows))
+        assertEquals(at(0), TripReview.tripStartAt(rows, at(5)))
+        assertEquals(at(45), TripReview.tripStartAt(rows, at(250)))
+    }
 }

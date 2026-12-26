@@ -25,6 +25,7 @@ import com.busnotice.commute.engine.MetroHmm
 import com.busnotice.commute.engine.MetroLine
 import com.busnotice.commute.engine.Point
 import com.busnotice.commute.engine.StartGuard
+import com.busnotice.commute.engine.TripReview
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -164,6 +165,8 @@ class CommuteService : Service() {
         private const val UNDO_MS = 2 * 60_000L
         /** 用户否决自动判断后，本段按车速判上车须沿本段线路持续的时长 */
         private const val STRICT_RIDE_MS = 90_000L
+        /** 定位时刻早于本次运行开始超过此值即视为系统缓存的旧定位，不参与判定（与出门识别、出发地投票的门槛一致） */
+        private const val STALE_FIX_MS = 30_000L
         /** 实时显示车已到站后，多长时间内出现车速定位即判上车（毫秒） */
         const val BUS_AT_STOP_BOARD_MS = 8 * 60_000L
         /** 否决基站进站所需的 GPS 精度（米） */
@@ -382,10 +385,7 @@ class CommuteService : Service() {
         hmm = null; hmmLeg = -1; hmmEtaLeg = -1; kf = null; kfLeg = -1; kfLoggedAt = 0L
         resetBusRide(); busRoute = null; busRouteLine = ""
         power = null; highSince = 0L; coolUntil = 0L
-        setPower(Power.HIGH) // 预热：先拿到一个准的位置
-        holdCpu(true)
-        scope.launch(Dispatchers.IO) { prefetchMetroStops(t); prefetch(t); prefetchLastMetroByName(t) }
-        loop?.cancel()
+        // 须在首次登记定位之前完成：登记时系统缓存的定位会立即送达，届时段序号、上车状态与离开时刻应已恢复，否则会被当作新行程记下离开
         // 围栏拉起的是一趟全新的行程：不接中断前的进度
         val fresh = intent?.getBooleanExtra("fresh", false) == true || restart
         geoStart = intent?.getBooleanExtra("fresh", false) == true && !restart && !manual
@@ -394,6 +394,10 @@ class CommuteService : Service() {
         // 离开出发地：「离开某地才启动」的行程以启动依据为准；当天已识别过的沿用，不重复识别
         if (intent != null && !manual && t.leaveMode()) DepartStore.takeLeave(this, t.id)?.let { (at, by) -> markDepart(at, by) }
         if (departAt == 0L) DepartStore.recent(this, t.id)?.let { (at, by) -> markDepart(at, by, restoredState = true) }
+        setPower(Power.HIGH) // 预热：先拿到一个准的位置
+        holdCpu(true)
+        scope.launch(Dispatchers.IO) { prefetchMetroStops(t); prefetch(t); prefetchLastMetroByName(t) }
+        loop?.cancel()
         // 看板缓存：接着中断前那趟跑就先用存下的看板顶上（第一轮刷新前首页不空着）；新的一趟就删掉旧缓存
         if (resumedDl != null) LiveState.ensureRestored(this, t.id) else LiveState.clearPersisted(this)
         loop = scope.launch { runLoop(resumedDl ?: if (fresh) freshDeadline(t) else deadline(t, manual)) }
@@ -1128,6 +1132,7 @@ class CommuteService : Service() {
         if (!onMetro && (a.mode == Decision.Mode.LEAVE_NOW || a.mode == Decision.Mode.HURRY || a.mode == Decision.Mode.CONNECT_MISS) &&
             alertedKey != key && !suppress) {
             alertedKey = key
+            if (boardedAt > 0L) saveRun(deadlineAt)   // 立刻存：被杀重启后同一班车的提醒不重复弹出（未上车时不恢复进度，无需保存）
             LiveNotifier.alert(this, "${a.headline} · ${a.option?.candidate?.label() ?: trip.name}", a.detail,
                 metro = a.option?.candidate?.isMetro() == true,
                 expand = xferPop.allowOther(legIdx, inTransfer = legIdx > 0 && !riding, approaching = connecting, keySent = transferAlerted))
@@ -1163,6 +1168,7 @@ class CommuteService : Service() {
             TraceLog.event("transfer_alert", "nearest" to nearest?.toInt(), "byTime" to timeOk, "fp" to (fpArrive > 0),
                 "fence" to fenceM.toInt(), "hmm" to hmmEta, "kf" to kfOk, "kfRem" to kfRem?.let { it / 1000 })
             transferAlerted = true
+            saveRun(deadlineAt)   // 立刻存：被杀重启后不重复弹出换乘提醒
             val c = a.option?.candidate
             val at = prev?.candidates?.firstOrNull { it.alightName.isNotEmpty() }?.alightName ?: "换乘站"
             // 换乘期间唯一一次展开：快到换乘站时始终展开
@@ -2043,13 +2049,15 @@ class CommuteService : Service() {
         stats.locFixes++
         TraceLog.loc(loc)
         runCatching { devShadow.fix(loc) }
-        placeFix(loc)
-        val spd = speedOf(loc)
         val cur = best
         val fresher = cur == null || loc.time - cur.time > 15_000
         if (fresher || loc.accuracy <= cur!!.accuracy) best = loc
         if (loc.provider == LocationManager.GPS_PROVIDER) lastGpsFix = loc
         if (loc.provider == LocationManager.GPS_PROVIDER && loc.accuracy <= 30f) goodGpsAt = maxOf(goodGpsAt, loc.time)
+        // 定位时刻早于本次运行开始 30 秒（登记定位时送达的系统缓存）：只作为 best 供按时刻校验的消费者取用，不参与出发地、出门、误启动、停留、进站、上车等判定
+        if (loc.time < startedAt - STALE_FIX_MS) return
+        placeFix(loc)
+        val spd = speedOf(loc)
         // 第一段步行阶段（还没到上车点）：留下定位轨迹，给学步行用
         if (::trip.isInitialized && !tail && !firstWalkDone && legIdx == 0 && boardedAt == 0L) {
             walkFixes.addLast(WalkLearn.Fix(loc.time, loc.latitude, loc.longitude, loc.accuracy))
@@ -2265,7 +2273,8 @@ class CommuteService : Service() {
             .putInt("mAnchorIdx", metroAnchorIdx).putLong("mAnchorAt", metroAnchorAt)
             .putLong("arrAlert", arriveAlertedAt).putBoolean("trAlert", transferAlerted).putLong("fpEtaAt", fpEtaAt)
             .putLong("pendBoard", pendingBoardAt).putBoolean("boardDone", boardCommitted)
-            .putString("pendLoc", pendingBoardLoc?.let { "${it.latitude},${it.longitude}" } ?: "").apply()
+            .putString("pendLoc", pendingBoardLoc?.let { "${it.latitude},${it.longitude}" } ?: "")
+            .putString("alertedKey", alertedKey ?: "").putString("startLabel", startLabel?.name ?: "").apply()
     }
 
     private fun clearRun() = runPrefs().edit().clear().apply()
@@ -2309,13 +2318,16 @@ class CommuteService : Service() {
         metroAnchorIdx = p.getInt("mAnchorIdx", -1); metroAnchorAt = p.getLong("mAnchorAt", 0L)
         // 已发出的提醒不重复发出（进程被系统终止后重启时，可能再次触发「准备下车」）
         arriveAlertedAt = p.getLong("arrAlert", 0L); transferAlerted = p.getBoolean("trAlert", false)
+        alertedKey = p.getString("alertedKey", "")?.takeIf { it.isNotEmpty() }
+        // 出发地沿用中断前的判定：恢复后不再重新判定，「到家或到公司」收尾仍须排除出发地
+        startLabel = p.getString("startLabel", "")?.let { n -> Places.Label.entries.firstOrNull { it.name == n } }
         fpEtaAt = p.getLong("fpEtaAt", 0L)
         busMaxSeg = p.getInt("busSeg", -1); busSeg = busMaxSeg   // 站点列表不存，恢复后重新取
         restored = true
         val rc = p.getString("ridingCand", "") ?: ""
         ridingCand = t.legs[leg].candidates.firstOrNull { "${it.name}|${it.stopName}" == rc }
             ?: if (riding) t.legs[leg].candidates.firstOrNull() else null
-        Diag.mark(this, "已恢复中断前的行程：第 ${leg + 1} 段${if (riding) "（车上）" else ""}")
+        Diag.mark(this, "${TripReview.RESUMED_MSG}：第 ${leg + 1} 段${if (riding) "（车上）" else ""}")
         return dl
     }
 

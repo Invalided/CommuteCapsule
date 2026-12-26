@@ -143,7 +143,7 @@ private fun DayHeader(trip: Trip, day: String, tripsOnDay: List<Trip>, onPickTri
 
 /**
  * 路线条的一段：[ride] 为所含乘车段的序号（-1 为步行与等车）；[merged] 为缺少边界时刻而合并了相邻步行或等车；
- * [missing] 为未记录的末段（时长未知，不计入全程，按固定宽度显示）
+ * [missing] 为未记录的末段或前后时刻矛盾的段（时长未知，按固定宽度显示）
  */
 private class Seg(val ms: Long, val ride: Int, val merged: Boolean, val open: Boolean = false, val missing: Boolean = false)
 
@@ -170,7 +170,9 @@ private fun segments(r: TripReviewStore.Day, legs: Int, liveNow: Long? = null): 
         val rides = (0 until legs).filter { i -> a <= 1 + 2 * i && b >= 2 + 2 * i }
         val exact = rides.size == 1 && a == 1 + 2 * rides[0] && b == 2 + 2 * rides[0]
         val ride = rides.firstOrNull() ?: -1
-        Seg(pts[b]!! - pts[a]!!, ride, ride >= 0 && !exact)
+        val ms = pts[b]!! - pts[a]!!
+        // 前后时刻矛盾时不显示负数，按「缺失」处理
+        if (ms < 0) Seg(0L, ride, false, missing = true) else Seg(ms, ride, ride >= 0 && !exact)
     } + listOfNotNull(tail)
 }
 
@@ -251,7 +253,7 @@ private fun RouteBar(trip: Trip, r: TripReviewStore.Day, live: Boolean, now: Lon
         Text("彩色为乘车，灰色为步行与等车，数字为实测分钟数" +
             (if (segs.any { it.merged }) "；* 表示该段缺少上车或下车时刻，含相邻的步行与等车" else "") +
             (if (segs.any { it.open }) "；浅色末段为进行中，截至当前时刻" else "") +
-            (if (segs.any { it.missing }) "；「缺失」为未记录的末段，时长未知，未计入全程" else "") + "。",
+            (if (segs.any { it.missing }) "；「缺失」为未记录或时刻先后矛盾的段，时长未知" else "") + "。",
             fontSize = 12.sp, color = Fuse.dim(dark))
     }
 }

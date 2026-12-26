@@ -355,6 +355,44 @@ object TripReview {
 
     private val PLACE_LABELS = setOf("HOME", "WORK")
     private val END_EVENTS = setOf("tail_end", "finish", "stop", "user_end")
+
+    /** 恢复中断行程时写入记录的诊断文字前缀；回放据此认定该运行段是同一趟的继续 */
+    const val RESUMED_MSG = "已恢复中断前的行程"
+    /** 上一运行段未结束、但与本段间隔超过此值时，本段视为新的一趟 */
+    private const val NEW_TRIP_GAP_MS = 60 * MIN
+
+    /**
+     * 当天记录中开始新一趟的 start 时刻（升序）。首条 start 总是新的一趟；其后的 start 须同时满足：
+     *   本段不是中断恢复（无系统重启标记、无恢复诊断），且上一段已正常结束（误启动收起不算）或与上一段间隔超过 [NEW_TRIP_GAP_MS]。
+     * 不满足的 start（中断恢复、被杀后手动重开、误启动后的重新开始）属于同一趟。
+     */
+    fun tripStarts(rows: List<JSONObject>): List<Long> {
+        val ev = rows.filter { it.optString("k") == "ev" }
+        val starts = ev.filter { it.optString("e") == "start" }.map { it.getLong("t") }
+        return starts.filterIndexed { i, s ->
+            if (i == 0) return@filterIndexed true
+            val next = starts.getOrNull(i + 1) ?: Long.MAX_VALUE
+            val resumed = ev.any { it.getLong("t") in s until next &&
+                ((it.optString("e") == "run" && it.optBoolean("restart")) || (it.optString("e") == "diag" && it.optString("msg").startsWith(RESUMED_MSG))) }
+            if (resumed) return@filterIndexed false
+            val prev = ev.filter { it.getLong("t") in starts[i - 1] until s }
+            val closed = prev.any { it.optString("e") in END_EVENTS } && prev.none { it.optString("e") == "false_start" }
+            val lastPrev = rows.lastOrNull { it.getLong("t") < s }?.getLong("t") ?: starts[i - 1]
+            closed || s - lastPrev > NEW_TRIP_GAP_MS
+        }
+    }
+
+    /** 本趟的启动时刻：首个乘车相关时刻 [firstMove] 之前最近一次开始新一趟的 start；无乘车时刻时取首条 start */
+    fun tripStartAt(rows: List<JSONObject>, firstMove: Long?): Long? {
+        val ts = tripStarts(rows)
+        return (if (firstMove == null) null else ts.lastOrNull { it <= firstMove }) ?: ts.firstOrNull()
+    }
+
+    /** 本趟记录的离开出发地事件：[from]（本趟启动）之后记下的第一条（时刻, 依据） */
+    fun departIn(rows: List<JSONObject>, from: Long?): Pair<Long, String>? =
+        rows.firstOrNull { it.optString("k") == "ev" && it.optString("e") == "depart" && it.optLong("at") > 0L && (from == null || it.getLong("t") >= from) }
+            ?.let { it.getLong("at") to it.optString("by") }
+
     /** 乘车结束后记录的最长时限，与在线记录一致 */
     private const val TAIL_MS = 25 * MIN
 
@@ -532,7 +570,9 @@ object TripReview {
         // 最后一段下车时刻缺失时，以参考出站时刻或乘车结束时刻作为到达判定的起点
         val anchor = (if (n > 0) alight[n - 1] else null) ?: v["out"]?.takeIf { it > last }
             ?: es.firstOrNull { it.optString("e") == "ride_end" && it.getLong("t") > last }?.getLong("t")
-        val arr = if (anchor == null) Arrive(null, null, Missing.NO_ALIGHT) else arrival(rows, anchor, origin)
+        // 到达只在本趟范围内查找：下车后又开始了新的一趟时，截至其开始
+        val arr = if (anchor == null) Arrive(null, null, Missing.NO_ALIGHT)
+            else arrival(tripStarts(rows).firstOrNull { it > anchor }?.let { cut -> rows.filter { it.getLong("t") < cut } } ?: rows, anchor, origin)
         val end = arr.at?.takeIf { it >= last }
         val busStop = if (busRef >= 0) board[busRef]?.let { b ->
             val prev = (0 until busRef).flatMap { listOf(board[it], alight[it]) }.lastOrNull { it != null } ?: start.takeIf { it > 0 }

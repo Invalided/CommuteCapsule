@@ -31,7 +31,10 @@ private fun clock(t: Long) = Instant.ofEpochMilli(t).atZone(ZoneId.systemDefault
  */
 internal fun routeTotal(r: TripReviewStore.Day, legs: Int): RouteTotal {
     val start = r.leaveAt ?: return RouteTotal("全程时长未知", "未记录出门时刻")
-    r.endAt?.let { return RouteTotal("全程 ${durationText(it - start)}", "${clock(start)} 出门 · ${clock(it)} 到达") }
+    r.endAt?.let {
+        if (it < start) return RouteTotal("全程时长缺失", "${clock(start)} 出门 · ${clock(it)} 到达，两者先后矛盾")
+        return RouteTotal("全程 ${durationText(it - start)}", "${clock(start)} 出门 · ${clock(it)} 到达")
+    }
     val reason = when (r.endMissing) {
         TripReview.Missing.CUT -> "记录" + (r.cutAt?.let { "于 " + clock(it) + " " } ?: "") + "中断"
         TripReview.Missing.NO_ALIGHT -> "缺少最后一段的下车时刻"
