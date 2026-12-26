@@ -126,6 +126,7 @@ object GeoWatch {
     @Synchronized
     fun atBoardStation(ctx: Context, trip: Trip): Boolean = runCatching {
         if (trip.legs.firstOrNull()?.isMetroOnly() != true) return false
+        if (ctx.checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) != android.content.pm.PackageManager.PERMISSION_GRANTED) return false
         val tm = ctx.getSystemService(TelephonyManager::class.java) ?: return false
         var nrTac: Int? = null; var lteId: Int? = null
         for (ci in tm.allCellInfo.orEmpty().filter { it.isRegistered }) when (ci) {
