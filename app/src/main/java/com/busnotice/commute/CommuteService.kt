@@ -190,6 +190,17 @@ class CommuteService : Service() {
         fun undoActive() = undoUntil.value > System.currentTimeMillis()
         /** 撤销窗口来自自动判断（按钮显示「未上车」）还是手点（显示「撤销上车」） */
         val undoAuto = MutableStateFlow(false)
+
+        /**
+         * 中断恢复进度对应的当天记录文件名：存有进度、未过截止时间且已上车（与 [restoreRun] 的恢复条件一致）时返回，
+         * 否则为 null。用于收尾补写时跳过仍会被恢复的行程。
+         */
+        fun resumableTraceName(ctx: Context): String? {
+            val p = ctx.getSharedPreferences("run_state", Context.MODE_PRIVATE)
+            val id = p.getString("trip", null) ?: return null
+            if (p.getLong("deadline", 0) <= System.currentTimeMillis() || p.getLong("boardedAt", 0) <= 0) return null
+            return TripKeys.traceFileName(LocalDate.now().toString(), id)
+        }
         /** 自动判断中允许用户撤回的来源：单步的车速判断。刷卡、跳段等多步推进不提供撤回 */
         private val UNDOABLE_AUTO = setOf("speed", "at_stop", "gps", "stop_leave")
         private const val NEAR_STOP_M = 120.0
@@ -351,6 +362,10 @@ class CommuteService : Service() {
         // 用户手动「重新开始 / 切换」时，往往已在途中（可能位于地下、无定位信号），
         // 允许用最近 10 分钟内的定位来判断现在在第几段，而不是一律从第一段的上车站算起
         trustFixSince = startedAt - if (restart) 10 * 60_000L else 30_000L
+        // 此前的记录未正常收尾（进程被系统终止）时，开始写入前先补写收尾事件；本次将恢复的同一趟除外
+        val resuming = !(intent?.getBooleanExtra("fresh", false) == true || restart)
+        val todayName = TripKeys.traceFileName(LocalDate.now().toString(), t.id)
+        runCatching { TripFinalize.runPending(this) { f -> resuming && f.name == todayName && f.name == resumableTraceName(this) } }
         runCatching { TraceLog.start(this, t.id, t.name) }
         TraceLog.event("run", "manual" to manual, "restart" to (intent == null), "userRestart" to restart, "why" to why)
         Health.logSystem(this); Health.logExits(this)

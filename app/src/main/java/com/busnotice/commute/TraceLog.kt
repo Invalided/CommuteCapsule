@@ -57,6 +57,8 @@ object TraceLog {
     private var sm: SensorManager? = null
     private var lastCell = ""
     private var app: Context? = null
+    /** 正在写入的记录文件在 [TripFinalize] 中的登记值；正常关闭时据此清除登记 */
+    private var openMark: String? = null
 
     // 2 秒窗口内的加速度统计（时间按传感器事件时间戳，批量上报时也不会挤成一个窗口）
     private var n = 0; private var sum = 0.0; private var sumSq = 0.0; private var winStart = 0L; private var lastT = 0L
@@ -172,6 +174,7 @@ object TraceLog {
         val f = File(dir(c), "${LocalDate.now()}_${tripId.take(8)}.jsonl")
         TraceStore.beginAppend(c, f)
         writer = OutputStreamWriter(FileOutputStream(f, true), Charsets.UTF_8)
+        openMark = runCatching { TripFinalize.markOpen(c, f.name) }.getOrNull()
         val t = HandlerThread("trace").apply { start() }; thread = t
         h = Handler(t.looper)
         lastCell = ""; lastWifiKey = null; standby = false
@@ -282,6 +285,8 @@ object TraceLog {
         thread?.quitSafely(); thread = null; h = null
         runCatching { writer?.close() }; writer = null
         TraceStore.endAppend()
+        val mark = openMark; openMark = null
+        if (mark != null) app?.let { c -> runCatching { TripFinalize.markClosed(c, mark) } }
     }
 
     fun event(name: String, vararg kv: Pair<String, Any?>) {

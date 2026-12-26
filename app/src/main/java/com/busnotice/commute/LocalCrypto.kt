@@ -267,6 +267,23 @@ object TraceStore {
 
     fun endAppend() = synchronized(lock) { openFile = null }
 
+    /** 该文件是否正由 [TraceLog] 持续写入 */
+    fun isOpen(f: File): Boolean = synchronized(lock) { f == openFile }
+
+    /**
+     * 向已结束写入的记录文件末尾追加若干条记录（逐行加密）。文件正由 [TraceLog] 写入、或长度已不等于 [expectLen]
+     * （读取之后又有写入）时不写入并返回 false。只追加，不改动已有内容；末尾缺少换行时先补一个换行，避免与不完整的末行相连。
+     */
+    fun appendIfIdle(ctx: Context, f: File, plains: List<String>, expectLen: Long): Boolean {
+        val enc = plains.map { LocalCrypto.encrypt(ctx, it) ?: return false }
+        return synchronized(lock) {
+            if (f == openFile || !f.exists() || f.length() != expectLen) return@synchronized false
+            val needNl = expectLen > 0 && java.io.RandomAccessFile(f, "r").use { it.seek(expectLen - 1); it.read() != '\n'.code }
+            f.appendText((if (needNl) "\n" else "") + enc.joinToString("") { it + "\n" })
+            true
+        }
+    }
+
     /**
      * 首次启动把 traces 下的旧明文记录就地转为密文（后台线程调用）。
      * 全部完成后写入完成标记；有文件失败或正在写入时不写标记，下次启动继续。
