@@ -10,6 +10,7 @@ import android.hardware.SensorManager
 import android.location.Location
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.Looper
 import android.os.SystemClock
 import android.telephony.CellInfo
 import android.telephony.CellInfoGsm
@@ -18,12 +19,16 @@ import android.telephony.CellInfoNr
 import android.telephony.CellInfoWcdma
 import android.telephony.CellIdentityNr
 import android.telephony.TelephonyManager
+import android.widget.Toast
 import androidx.core.content.FileProvider
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.io.OutputStreamWriter
 import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.format.DateTimeFormatter
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import kotlin.math.sqrt
@@ -465,19 +470,45 @@ object TraceLog {
     fun dayCount(ctx: Context): Int =
         records(ctx)?.map { it.name.take(10) }?.distinct()?.size ?: 0
 
-    /** 打包所有记录（解密为明文），用系统分享发出去（由用户自己选发到哪） */
-    fun share(ctx: Context): Boolean {
+    /**
+     * 打包所有记录（解密为明文），用系统分享发出去（由用户自己选发到哪）。
+     * 打包在后台线程进行；导出进行中再次触发时仅提示，不重复打包。
+     */
+    fun share(ctx: Context) {
+        val app = ctx.applicationContext
+        val main = Handler(Looper.getMainLooper())
+        if (!exporting.compareAndSet(false, true)) {
+            Toast.makeText(app, "正在导出，请稍候", Toast.LENGTH_SHORT).show()
+            return
+        }
+        Thread {
+            val ok = try { runCatching { export(app) }.getOrDefault(false) } finally { exporting.set(false) }
+            if (!ok) main.post { Toast.makeText(app, "导出失败，请稍后再试", Toast.LENGTH_SHORT).show() }
+        }.start()
+    }
+
+    /** 导出进行中标记：导出期间再次触发时不重复处理 */
+    private val exporting = AtomicBoolean(false)
+
+    private fun export(ctx: Context): Boolean {
         val files = records(ctx)?.filter { it.length() > 0 }?.sortedBy { it.name } ?: return false
         if (files.isEmpty()) return false
         val out = File(ctx.cacheDir, "export").apply { mkdirs() }
-        val zip = File(out, "commute-traces-${LocalDate.now()}.zip")
-        ZipOutputStream(FileOutputStream(zip)).use { z ->
+        // 每次导出使用独立文件名，避免覆盖接收方仍在读取的上一份文件；一小时前的旧导出文件顺带清理
+        val cutoff = System.currentTimeMillis() - 3_600_000L
+        out.listFiles { f -> f.name.startsWith("commute-traces-") && f.lastModified() < cutoff }?.forEach { it.delete() }
+        val stamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd-HHmmss"))
+        val zip = File(out, "commute-traces-$stamp.zip")
+        val tmp = File(out, "${zip.name}.tmp")
+        ZipOutputStream(FileOutputStream(tmp)).use { z ->
             files.forEach { f ->
                 z.putNextEntry(ZipEntry(f.name))
                 TraceStore.readLines(ctx, f).forEach { z.write(it.toByteArray(Charsets.UTF_8)); z.write('\n'.code) }
                 z.closeEntry()
             }
         }
+        // 写完并关闭后再改名，分享的始终是完整文件
+        if (!tmp.renameTo(zip)) { tmp.delete(); return false }
         val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.files", zip)
         ctx.startActivity(Intent.createChooser(
             Intent(Intent.ACTION_SEND).setType("application/zip").putExtra(Intent.EXTRA_STREAM, uri)
