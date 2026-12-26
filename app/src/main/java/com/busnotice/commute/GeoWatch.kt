@@ -11,7 +11,15 @@ import android.location.LocationManager
 import android.os.CancellationSignal
 import android.os.Handler
 import android.os.Looper
+import android.telephony.CellIdentityNr
+import android.telephony.CellInfoLte
+import android.telephony.CellInfoNr
+import android.telephony.TelephonyManager
 import android.util.Log
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.time.LocalDate
 import java.time.LocalTime
 
@@ -108,6 +116,36 @@ object GeoWatch {
         for (i in 0 until 3) pi(ctx, tripId, i, false)?.let { runCatching { lm.removeProximityAlert(it) }; it.cancel() }
     }
 
+    /** 各行程第一段地铁的上车站基站（按日缓存：读取历史记录约需一两秒） */
+    private val stationCache = HashMap<String, Pair<LocalDate, Set<Long>>>()
+
+    /**
+     * 行程开始前读一次当前服务基站：第一段为地铁，且处于已学到的地下区号、连着该段上车站基站（[MetroEta.stationCells]）时返回 true。
+     * 地下取不到精确定位，此时不等定位即可确认人已进站。读取历史记录，须在后台线程调用。
+     */
+    @Synchronized
+    fun atBoardStation(ctx: Context, trip: Trip): Boolean = runCatching {
+        if (trip.legs.firstOrNull()?.isMetroOnly() != true) return false
+        val tm = ctx.getSystemService(TelephonyManager::class.java) ?: return false
+        var nrTac: Int? = null; var lteId: Int? = null
+        for (ci in tm.allCellInfo.orEmpty().filter { it.isRegistered }) when (ci) {
+            is CellInfoNr -> { if (nrTac == null) nrTac = (ci.cellIdentity as CellIdentityNr).tac.takeIf { it in 0 until Int.MAX_VALUE } }
+            is CellInfoLte -> { if (lteId == null) lteId = ci.cellIdentity.ci.takeIf { it in 0 until Int.MAX_VALUE } }
+            else -> {}
+        }
+        val learner = MetroCells.load(ctx)
+        if (!learner.isMetroTac(nrTac)) return false
+        val enb = CellSnap(System.currentTimeMillis(), nrTac, null, null, lteId).enb?.toLong() ?: return false
+        val today = LocalDate.now()
+        val cells = stationCache[trip.id]?.takeIf { it.first == today }?.second ?: run {
+            // 与行程中加载上车站基站的方式一致：只有一段地铁时同时读取行程记录
+            val single = trip.legs.count { it.isMetroOnly() } == 1
+            val rides = MetroCells.rides(ctx, TripKeys.legKey(trip.id, 0), if (single && learner.hasLearned()) ({ t: Int? -> learner.isMetroTac(t) }) else null)
+            MetroEta.stationCells(rides).also { stationCache[trip.id] = today to it }
+        }
+        enb in cells
+    }.getOrDefault(false)
+
     /** 误启动后撤销「今天围栏已拉起过」 */
     fun unmarkToday(ctx: Context, tripId: String) {
         ctx.getSharedPreferences("geo", Context.MODE_PRIVATE).edit().remove(tripId).apply()
@@ -135,14 +173,28 @@ class GeoReceiver : BroadcastReceiver() {
         if (p.getString(id, null) == today) return           // 同一趟一天只自动拉起一次
         if (!GeoWatch.inHabitBand(ctx, trip)) return
         val idx = intent.getIntExtra(GeoWatch.EXTRA_IDX, -1)
-        if (!GeoWatch.stopNearPlace(ctx, trip, idx)) { launch(ctx, trip); return }
-        // 上车站靠近家/公司：先确认人已离开，避免在室内因定位漂移误拉起
         val result = goAsync()
-        GeoWatch.confirmAway(ctx) { away, fix ->
-            try {
-                if (away && CommuteService.instance == null && p.getString(id, null) != today) launch(ctx, trip)
-                else if (!away) Diag.mark(ctx, "上车站附近围栏触发，但当前仍在家/公司或定位不足（精度 ${fix?.accuracy?.toInt() ?: -1} 米），不自动开始")
-            } finally { result.finish() }
+        CoroutineScope(Dispatchers.IO).launch {
+            // 已连上上车站基站且处于地下区号：人已进站，不等定位确认
+            val byCell = GeoWatch.atBoardStation(ctx, trip)
+            withContext(Dispatchers.Main) {
+                if (byCell || !GeoWatch.stopNearPlace(ctx, trip, idx)) {
+                    try {
+                        if (CommuteService.instance == null && p.getString(id, null) != today) {
+                            if (byCell) Diag.mark(ctx, "已连上上车站基站，判断已进站")
+                            this@GeoReceiver.launch(ctx, trip)
+                        }
+                    } finally { result.finish() }
+                    return@withContext
+                }
+                // 上车站靠近家/公司：先确认人已离开，避免在室内因定位漂移误拉起
+                GeoWatch.confirmAway(ctx) { away, fix ->
+                    try {
+                        if (away && CommuteService.instance == null && p.getString(id, null) != today) this@GeoReceiver.launch(ctx, trip)
+                        else if (!away) Diag.mark(ctx, "上车站附近围栏触发，但当前仍在家/公司或定位不足（精度 ${fix?.accuracy?.toInt() ?: -1} 米），不自动开始")
+                    } finally { result.finish() }
+                }
+            }
         }
     }
 

@@ -24,6 +24,7 @@ import com.busnotice.commute.engine.MetroEngine
 import com.busnotice.commute.engine.MetroHmm
 import com.busnotice.commute.engine.MetroLine
 import com.busnotice.commute.engine.Point
+import com.busnotice.commute.engine.StartGuard
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -373,7 +374,7 @@ class CommuteService : Service() {
         boardSnap = null; undoUntil.value = 0L; pendingLearnLeg = -1
         metroExitSeen = false; metroExitAt = 0L
         joinLeg = -1; joinSkip = 0; joinScale = 1.0; joinOrigStop = ""; joinStop = ""; joinCandIdx = -1; joinCandAt = 0L; joinCandFixT = 0L; pendingJoin = null
-        placeStart = null; arrived = false; lastPlace = null; placeSince = 0L; startLabel = null; busHitTimes.clear(); tail = false; tailFixes.clear(); startVoted = false
+        placeStart = null; arrived = false; lastPlace = null; placeSince = 0L; startGuard = StartGuard(startedAt); stepNow = -1L; cellNow = null; startLabel = null; busHitTimes.clear(); tail = false; tailFixes.clear(); startVoted = false
         legIdx = 0; boardedAt = 0L; nearSince = 0L; busAtStopAt = 0L; fastFixes = 0; alertedKey = null; planDone = false; planAlerted = ""; resetWalkCommit(); xferArriveAt = 0L
         maxStops.clear(); maxEta.clear()
         manualRun = manual; pendingBoardAt = 0L; pendingBoardLoc = null; boardCommitted = false; riding = false; transferAlerted = false; xferWakeLogged = false; xferHoldSince = 0L; arriveAlertedAt = 0L; xferPop.reset()
@@ -1915,6 +1916,22 @@ class CommuteService : Service() {
     private var lastPlace: Places.Label? = null
     private var placeSince = 0L
     private var startLabel: Places.Label? = null
+    /** 围栏启动的误启动判定（只用开始后的新定位与精确定位，见 [StartGuard]） */
+    private var startGuard = StartGuard(0L)
+    /** 最近一次的累计步数（未知为 -1）与基站采样，供误启动判定使用 */
+    private var stepNow = -1L
+    private var cellNow: CellSnap? = null
+
+    /** 当前基站显示已在车站：处于地下区号，或连着第一段地铁的上车站基站（上车站基站尚未加载时只看区号） */
+    private fun atStationByCell(): Boolean {
+        val s = cellNow ?: return false
+        if (System.currentTimeMillis() - s.t > 2 * 60_000L) return false
+        val l = tacLearner ?: MetroCells.load(this).also { tacLearner = it }
+        if (l.isMetroTac(s.nrTac)) return true
+        val m = trip.legs.indexOfFirst { it.isMetroOnly() }.takeIf { it >= 0 } ?: return false
+        etaFor(m)
+        return s.enb?.toLong()?.let { stationCache[trip.id.take(8) + ":" + m]?.contains(it) } == true
+    }
 
     private fun placeFix(loc: Location) {
         runCatching {
@@ -1925,10 +1942,11 @@ class CommuteService : Service() {
             if (l != lastPlace) { lastPlace = l; placeSince = loc.time; TraceLog.event("place", "label" to l.name) }
             if (startLabel == null && !restored && loc.time - startedAt < 120_000L) { startLabel = l; onStartLabel(l) }
             val neverBoarded = legIdx == 0 && boardedAt == 0L && !riding
-            // 由上车站地理围栏触发，但首个高精度定位位于家或公司：判定为误触发。
-            // 静默结束，并且不算「今天已经走过」，等真离开时还能自动开始
-            if (geoStart && neverBoarded && !restored && (l == Places.Label.HOME || l == Places.Label.WORK) &&
-                loc.time - placeSince >= 3 * 60_000L && !finishing && !tail) {
+            // 由上车站地理围栏触发，但开始后的精确定位持续位于家或公司：判定为误触发。
+            // 静默结束，并且不算「今天已经走过」，等真离开时还能自动开始。系统缓存的旧定位与粗定位不参与，避免上车站靠近家或公司时被误收起
+            val atPlace = l == Places.Label.HOME || l == Places.Label.WORK
+            if (geoStart && neverBoarded && !restored && !finishing && !tail &&
+                startGuard.onFix(loc.time, loc.accuracy, atPlace, stepNow, atStationByCell())) {
                 TraceLog.event("false_start", "label" to l.name)
                 Diag.mark(this, "还在${if (l == Places.Label.HOME) "家" else "公司"}，没出发，先收起")
                 Scheduler.unmarkRan(this, trip.id); GeoWatch.unmarkToday(this, trip.id)
@@ -2098,6 +2116,7 @@ class CommuteService : Service() {
 
     private fun onStep(at: Long, n: Long) {
         if (!::trip.isInitialized || tail || finishing) return
+        stepNow = n
         departDet.step(at, n)
         // 待命中开始持续步行：立即恢复全速，离开时的定位与判断不受待命影响
         if (standby && departDet.walking && departDet.walkMs() >= STANDBY_WAKE_WALK_MS) setStandby(false, "walk")
@@ -2953,6 +2972,7 @@ class CommuteService : Service() {
     private fun onCell(s: CellSnap) {
         runCatching { devShadow.cell(s) }
         if (!::trip.isInitialized || tail || finishing) return
+        cellNow = s
         // 服务基站变化（首次读取不算），供离开出发地识别
         if (s.recorded) { if (cellSeen && departAt == 0L) { departDet.cellChange(s.t); afterDepartInput() }; cellSeen = true }
         val l = tacLearner ?: MetroCells.load(this).also { tacLearner = it }

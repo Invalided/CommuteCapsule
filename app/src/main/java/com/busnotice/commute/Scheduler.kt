@@ -175,6 +175,14 @@ class AlarmReceiver : BroadcastReceiver() {
         fun log(what: String, vararg kv: Pair<String, Any?>) = BusSampler.write(ctx, org.json.JSONObject()
             .put("t", System.currentTimeMillis()).put("k", "watch").put("trip", plan.name).put("what", what)
             .apply { kv.forEach { (k, v) -> put(k, v ?: org.json.JSONObject.NULL) } })
+        // 已连上上车站基站且处于地下区号：人已进站，直接开始（地下取不到精确定位，不等定位）
+        if (GeoWatch.atBoardStation(ctx, plan)) {
+            OfficeWifi.clearLost(ctx, plan.id); OfficeWifi.unlisten(ctx)
+            log("leave_by_cell")
+            Diag.mark(ctx, "已连上上车站基站，判断已进站，自动启动")
+            withContext(Dispatchers.Main) { start(ctx, plan) }
+            return
+        }
         if (ssid != null && OfficeWifi.known(ctx, plan.id, ssid)) {
             OfficeWifi.markOn(ctx, plan.id); OfficeWifi.clearLost(ctx, plan.id)
             OfficeWifi.listen(ctx, plan.id)
