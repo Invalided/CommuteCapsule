@@ -12,7 +12,7 @@ import androidx.compose.ui.unit.sp
 import com.busnotice.commute.Places
 import com.busnotice.commute.Transit
 
-/** 设置：家和公司、线路数据、行程回放、设置检查、首次引导、系统备份、迁移、更新（入口在「关于」页）、学习数据 */
+/** 设置：家和公司、线路数据、自动启动（法定节假日）、行程回放、设置检查、首次引导、系统备份、迁移、更新（入口在「关于」页）、学习数据 */
 @Composable
 fun SettingsScreen(
     onBack: () -> Unit,
@@ -49,6 +49,26 @@ fun SettingsScreen(
         }
         if (onRoutes != null) item {
             GlassRow(headline = "我的线路", supporting = "按站名新建线路、生成反向线路，导入或导出线路文件", onClick = onRoutes)
+        }
+        sectionHeader("自动启动")
+        item {
+            var holidayOn by remember { mutableStateOf(com.busnotice.commute.WorkCalendar.enabled(ctx)) }
+            GlassRow(
+                headline = "按法定节假日调整",
+                onClick = { holidayOn = !holidayOn; com.busnotice.commute.WorkCalendar.setEnabled(ctx, holidayOn) },
+                supportingContent = {
+                    androidx.compose.material3.Text(
+                        "开启后，法定节假日不自动启动，调休上班日按工作日启动；需要时可在首页手动开始。" +
+                            "已收录 ${com.busnotice.commute.WorkCalendar.coveredYears().joinToString("、")} 年安排，未收录的年份按所选星期几启动。",
+                        fontSize = 13.sp, lineHeight = 18.sp, color = Fuse.dim(dark),
+                    )
+                },
+                trailing = {
+                    androidx.compose.material3.Switch(checked = holidayOn, onCheckedChange = {
+                        holidayOn = it; com.busnotice.commute.WorkCalendar.setEnabled(ctx, it)
+                    })
+                },
+            )
         }
         if (onReview != null) {
             sectionHeader("行程记录")

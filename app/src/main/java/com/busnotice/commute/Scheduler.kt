@@ -36,7 +36,7 @@ object Scheduler {
         BusSampler.schedule(ctx)
         if (!plan.enabled || plan.dayMask == 0 || plan.legs.isEmpty()) return
         // 「离开某地才弹」：保存时正好在窗口里，一分钟后就开始留意
-        if (plan.leaveMode() && inWindow(plan, LocalDateTime.now()) && !ranToday(ctx, plan.id)) {
+        if (plan.leaveMode() && inWindow(plan, LocalDateTime.now(), ctx) && !ranToday(ctx, plan.id)) {
             scheduleWatch(ctx, plan, System.currentTimeMillis() + 60_000L)
         }
         val at = nextTrigger(plan, LocalDateTime.now(), ctx) ?: return
@@ -66,7 +66,7 @@ object Scheduler {
     /** 窗口内、今天还没跑过的行程（刷卡弹窗 / Wi-Fi 断开时用来直接启动） */
     fun pendingInWindow(ctx: Context): Trip? {
         val now = LocalDateTime.now()
-        return TripStore.all(ctx).firstOrNull { it.enabled && it.legs.isNotEmpty() && inWindow(it, now) && !ranToday(ctx, it.id) }
+        return TripStore.all(ctx).firstOrNull { it.enabled && it.legs.isNotEmpty() && inWindow(it, now, ctx) && !ranToday(ctx, it.id) }
     }
 
     /** 马上做一次「离开了没有」检查（Wi-Fi 断开时由无障碍服务叫） */
@@ -80,10 +80,10 @@ object Scheduler {
         GeoWatch.unregister(ctx, planId)
     }
 
-    fun inWindow(plan: Trip, now: LocalDateTime): Boolean {
-        val bit = 1 shl (now.dayOfWeek.value - 1)
+    /** 是否处于时间窗内；传入 ctx 时按法定节假日与调休调整（见 [WorkCalendar]），否则仅按星期几判断 */
+    fun inWindow(plan: Trip, now: LocalDateTime, ctx: Context? = null): Boolean {
         val m = now.hour * 60 + now.minute
-        return plan.dayMask and bit != 0 && m >= plan.startMinute && m < plan.endMinute
+        return WorkCalendar.runsOn(ctx, plan, now.toLocalDate()) && m >= plan.startMinute && m < plan.endMinute
     }
 
     /** Wi-Fi 断开回调：马上看一次 */
@@ -108,10 +108,10 @@ object Scheduler {
 
     /** 下一次「时间窗开始 - 预热」的时刻；如果此刻正处于窗口内，返回 null 由调用方立即启动 */
     fun nextTrigger(plan: Trip, now: LocalDateTime, ctx: Context? = null): LocalDateTime? {
-        for (d in 0..7) {
+        // 向后查找 31 天：长假（如 9 天春节）期间仍能排到假期后的第一个工作日
+        for (d in 0..31) {
             val day: LocalDate = now.toLocalDate().plusDays(d.toLong())
-            val bit = 1 shl (day.dayOfWeek.value - 1) // 周一=bit0
-            if (plan.dayMask and bit == 0) continue
+            if (!WorkCalendar.runsOn(ctx, plan, day)) continue
             val warm = if (plan.leaveMode()) 0 else plan.warmupMin
             // 学到了这天通常几点走：晚点再弹，不在公司白挂着胶囊
             val learned = if (ctx != null && !plan.leaveMode()) Learn.learnedStart(ctx, plan, day.dayOfWeek.value) else null
@@ -125,17 +125,20 @@ object Scheduler {
         val t = nextTrigger(plan, LocalDateTime.now(), ctx) ?: return "未安排"
         val days = arrayOf("周一", "周二", "周三", "周四", "周五", "周六", "周日")
         val today = LocalDate.now()
+        // 今日为法定节假日：说明今天不自动启动，需要时可手动开始
+        val holidayPrefix = if (ctx != null && WorkCalendar.skippedToday(ctx, plan, today)) "今日为法定节假日，不自动启动 · 下次 " else ""
+        val far = t.toLocalDate().isAfter(today.plusDays(6))
         val dayText = when (t.toLocalDate()) {
             today -> "今天"
             today.plusDays(1) -> "明天"
-            else -> days[t.dayOfWeek.value - 1]
+            else -> if (far) "${t.monthValue} 月 ${t.dayOfMonth} 日" else days[t.dayOfWeek.value - 1]
         }
         if (plan.leaveMode()) {
-            if (inWindow(plan, LocalDateTime.now())) return "正在留意离开出发地"
-            return "$dayText %02d:%02d 起留意离开出发地".format(t.hour, t.minute)
+            if (inWindow(plan, LocalDateTime.now(), ctx)) return "正在留意离开出发地"
+            return holidayPrefix + "$dayText %02d:%02d 起留意离开出发地".format(t.hour, t.minute)
         }
         val learned = ctx != null && Learn.learnedStart(ctx, plan, t.dayOfWeek.value) != null
-        return "$dayText %02d:%02d ${if (learned) "按习惯弹出" else "预热"}".format(t.hour, t.minute)
+        return holidayPrefix + "$dayText %02d:%02d ${if (learned) "按习惯弹出" else "预热"}".format(t.hour, t.minute)
     }
 
     private fun alarmIntent(ctx: Context, planId: String): PendingIntent =
@@ -167,7 +170,7 @@ class AlarmReceiver : BroadcastReceiver() {
         if (CommuteService.instance != null) return
         if (Scheduler.ranToday(ctx, plan.id)) { Diag.mark(ctx, "${plan.name}：今天已经走过，不再自动启动"); return }
         val now = LocalDateTime.now()
-        if (!Scheduler.inWindow(plan, now)) {
+        if (!Scheduler.inWindow(plan, now, ctx)) {
             Diag.mark(ctx, "${plan.name}：窗口内一直没离开出发地"); return
         }
         // 出发地 Wi-Fi：还连着 → 人还在，不用定位；刚才还连着、现在断了 → 已经离开

@@ -45,12 +45,12 @@ object BusSampler {
     /** 采样窗口（当天分钟数），左闭右开 */
     fun window(t: Trip): IntRange = t.startMinute until minOf(t.endMinute + TAIL_MIN, LAST_MIN)
 
-    private fun activeOn(t: Trip, day: LocalDate) =
-        t.enabled && t.legs.any { l -> l.candidates.any { valid(it) } } && t.dayMask and (1 shl (day.dayOfWeek.value - 1)) != 0
+    private fun activeOn(ctx: Context?, t: Trip, day: LocalDate) =
+        t.enabled && t.legs.any { l -> l.candidates.any { valid(it) } } && WorkCalendar.runsOn(ctx, t, day)
 
     fun inWindowNow(ctx: Context, now: LocalDateTime = LocalDateTime.now()): List<Trip> {
         val m = now.hour * 60 + now.minute
-        return TripStore.all(ctx).filter { activeOn(it, now.toLocalDate()) && m in window(it) }
+        return TripStore.all(ctx).filter { activeOn(ctx, it, now.toLocalDate()) && m in window(it) }
     }
 
     private fun intent(ctx: Context) = PendingIntent.getBroadcast(
@@ -59,13 +59,13 @@ object BusSampler {
     )
 
     /** 下一次采样：窗口内 4 分钟后，否则下一个窗口开始时 */
-    fun nextAt(trips: List<Trip>, now: LocalDateTime): LocalDateTime? {
+    fun nextAt(trips: List<Trip>, now: LocalDateTime, ctx: Context? = null): LocalDateTime? {
         val m = now.hour * 60 + now.minute
         val today = now.toLocalDate()
-        if (trips.any { activeOn(it, today) && m in window(it) }) return now.plusSeconds(EVERY_MS / 1000)
-        for (d in 0..7) {
+        if (trips.any { activeOn(ctx, it, today) && m in window(it) }) return now.plusSeconds(EVERY_MS / 1000)
+        for (d in 0..31) {
             val day = today.plusDays(d.toLong())
-            val starts = trips.filter { activeOn(it, day) }.map { window(it).first }
+            val starts = trips.filter { activeOn(ctx, it, day) }.map { window(it).first }
                 .filter { d > 0 || it > m }
             val s = starts.minOrNull() ?: continue
             return day.atStartOfDay().plusMinutes(s.toLong())
@@ -78,7 +78,7 @@ object BusSampler {
             val am = ctx.getSystemService(AlarmManager::class.java)
             val pi = intent(ctx)
             am.cancel(pi)
-            val at = nextAt(TripStore.all(ctx), LocalDateTime.now()) ?: return
+            val at = nextAt(TripStore.all(ctx), LocalDateTime.now(), ctx) ?: return
             val ms = at.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
             if (am.canScheduleExactAlarms()) am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, ms, pi)
             else am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, ms, pi)
