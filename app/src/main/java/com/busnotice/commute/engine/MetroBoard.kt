@@ -76,6 +76,15 @@ class MovedEvidence(private val station: Point) {
 class DepartModel(val station: Set<Long>, val line: MetroLine) {
     fun isStation(enb: Long) = enb in station
 
+    /**
+     * 行程开始前的基站判断另接受的沿线基站：[line] 中紧随上车站、开出后约 5 分钟内的至多若干个基站
+     * （见 [Tuning.MetroLearn.START_LINE_CELLS] 与 [Tuning.MetroLearn.START_LINE_WINDOW_MS]）。
+     */
+    fun startLineCells(): Set<Long> =
+        (1 until line.size).take(Tuning.MetroLearn.START_LINE_CELLS)
+            .filter { line.remMs[it] >= line.remMs[0] - Tuning.MetroLearn.START_LINE_WINDOW_MS }
+            .map { line.order[it] }.toSet()
+
     companion object {
         /** 终点稳定性下限，与 E1 到站模型、沿线模型共用 [LearnRules.TERMINAL_SHARE_PCT] */
         const val TERMINAL_SHARE_PCT = LearnRules.TERMINAL_SHARE_PCT

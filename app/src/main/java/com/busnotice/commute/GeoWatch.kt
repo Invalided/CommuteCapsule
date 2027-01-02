@@ -16,6 +16,7 @@ import android.telephony.CellInfoLte
 import android.telephony.CellInfoNr
 import android.telephony.TelephonyManager
 import android.util.Log
+import com.busnotice.commute.engine.DepartModel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -116,11 +117,12 @@ object GeoWatch {
         for (i in 0 until 3) pi(ctx, tripId, i, false)?.let { runCatching { lm.removeProximityAlert(it) }; it.cancel() }
     }
 
-    /** 各行程第一段地铁的上车站基站（按日缓存：读取历史记录约需一两秒） */
+    /** 各行程第一段地铁开始前判断所接受的基站：上车站基站与紧随其后的沿线基站（按日缓存：读取历史记录约需一两秒） */
     private val stationCache = HashMap<String, Pair<LocalDate, Set<Long>>>()
 
     /**
-     * 行程开始前读一次当前服务基站：第一段为地铁，且处于已学到的地下区号、连着该段上车站基站（[MetroEta.stationCells]）时返回 true。
+     * 行程开始前读一次当前服务基站：第一段为地铁，且处于已学到的地下区号、连着该段上车站基站（[MetroEta.stationCells]）
+     * 或驶离模型中紧随上车站的沿线基站（[DepartModel.startLineCells]，覆盖已上车、列车开出后才执行判断的情况）时返回 true。
      * 地下取不到精确定位，此时不等定位即可确认人已进站。读取历史记录，须在后台线程调用。
      */
     @Synchronized
@@ -142,7 +144,8 @@ object GeoWatch {
             // 与行程中加载上车站基站的方式一致：只有一段地铁时同时读取行程记录
             val single = trip.legs.count { it.isMetroOnly() } == 1
             val rides = MetroCells.rides(ctx, TripKeys.legKey(trip.id, 0), if (single && learner.hasLearned()) ({ t: Int? -> learner.isMetroTac(t) }) else null)
-            MetroEta.stationCells(rides).also { stationCache[trip.id] = today to it }
+            val line = runCatching { DepartModel.learn(rides) }.getOrNull()?.startLineCells().orEmpty()
+            (MetroEta.stationCells(rides) + line).also { stationCache[trip.id] = today to it }
         }
         enb in cells
     }.getOrDefault(false)

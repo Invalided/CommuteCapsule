@@ -1083,7 +1083,11 @@ class CommuteService : Service() {
                 }
             }.awaitAll()
         }
-        val a0 = Decision.decide(options, connecting)
+        // 第一段地铁已判定进站：胶囊按已到站显示，不随站内漂移的粗定位改为「定位中」或步行时长。
+        // 只替换用于显示的选项；出发推算（planTransfer）仍用原选项
+        val inStation = legIdx == 0 && leg.isMetroOnly() && stationAt > 0 && !connecting
+        val shown = if (inStation) options.map { if (it.candidate.type == Candidate.Type.METRO) it.copy(walkSec = 0, located = true) else it } else options
+        val a0 = Decision.decide(shown, connecting)
         // 离到换乘站还有 10 分钟以上：实时到站那么远不准，不提赶不赶得上，只给预计到换乘站的时间
         val a1 = if (connecting && prev != null && expectArrive - now > 10 * 60_000L) {
             val at = prev.candidates.firstOrNull { it.alightName.isNotEmpty() }?.alightName ?: "换乘站"
