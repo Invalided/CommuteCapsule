@@ -177,8 +177,11 @@ object Updater {
         data class Fail(val reason: String) : Download
     }
 
-    /** 下载 APK 并校验，onProgress 给 0..1 */
-    suspend fun download(ctx: Context, r: UpdateCheck.Release, onProgress: (Float) -> Unit): Download = withContext(Dispatchers.IO) {
+    /**
+     * 下载 APK 并校验。onProgress 给出已下载字节数与总字节数；总长未知时为 -1（界面显示不定进度）。
+     * 总长取响应的 Content-Length，分块传输未给出时改用来源列表中的文件大小。
+     */
+    suspend fun download(ctx: Context, r: UpdateCheck.Release, onProgress: (Long, Long) -> Unit): Download = withContext(Dispatchers.IO) {
         val dir = File(ctx.cacheDir, "update").apply { mkdirs(); listFiles()?.forEach { it.delete() } }
         val f = File(dir, "CommuteCapsule-${r.name}.apk")
         val ok = runCatching {
@@ -195,7 +198,9 @@ object Updater {
                 c.disconnect(); c = open(url); hops++
             }
             if (c.responseCode != 200) { c.disconnect(); return@runCatching false }
-            val total = c.contentLengthLong
+            val total = c.contentLengthLong.takeIf { it > 0 } ?: r.size ?: -1L
+            onProgress(0L, total)
+            var lastReport = 0L
             val md = MessageDigest.getInstance("SHA-256")
             c.inputStream.use { inp ->
                 f.outputStream().use { out ->
@@ -203,10 +208,13 @@ object Updater {
                     while (true) {
                         val k = inp.read(buf); if (k < 0) break
                         out.write(buf, 0, k); md.update(buf, 0, k); done += k
-                        if (total > 0) onProgress(done.toFloat() / total)
+                        // 约每 100 毫秒回报一次，避免频繁刷新界面
+                        val now = System.currentTimeMillis()
+                        if (now - lastReport >= 100) { lastReport = now; onProgress(done, total) }
                     }
                 }
             }
+            onProgress(f.length(), total)
             val sha = md.digest().joinToString("") { "%02x".format(it) }
             if (r.sha256 != null && !sha.equals(r.sha256, ignoreCase = true)) { f.delete(); return@withContext Download.Fail("安装包校验值不符，已删除") }
             true

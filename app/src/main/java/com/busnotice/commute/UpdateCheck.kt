@@ -56,6 +56,8 @@ object UpdateCheck {
         val sha256: String?,
         val notes: String,
         val source: Source,
+        /** 安装包字节数（来源提供时）；下载响应未给出长度时用于计算进度 */
+        val size: Long? = null,
     )
 
     /** 单个来源的尝试记录；[detail] 为界面显示的结论（如「返回 404」「连接超时」） */
@@ -241,7 +243,8 @@ object UpdateCheck {
             val url = a.optString("browser_download_url").takeIf { it.isNotEmpty() } ?: continue
             val sha = a.optString("digest").takeIf { it.startsWith("sha256:") }?.removePrefix("sha256:")
             val pre = r.optBoolean("prerelease", false) || v.isPrerelease
-            return Release(tag.trim().removePrefix("v"), v, pre, url, sha, r.optString("body").take(NOTES_MAX), Source.GITHUB_API)
+            val size = a.optLong("size", 0L).takeIf { it > 0L }
+            return Release(tag.trim().removePrefix("v"), v, pre, url, sha, r.optString("body").take(NOTES_MAX), Source.GITHUB_API, size)
         }
         return null
     }

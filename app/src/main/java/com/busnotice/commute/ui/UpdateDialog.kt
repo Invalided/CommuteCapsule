@@ -44,6 +44,10 @@ fun UpdateDialog(tick: Int) {
     val scope = rememberCoroutineScope()
     val r = Updater.pending.value
     var progress by remember(r) { mutableFloatStateOf(-1f) }
+    var doneBytes by remember(r) { mutableStateOf(0L) }
+    var totalBytes by remember(r) { mutableStateOf(-1L) }
+    var speed by remember(r) { mutableStateOf(-1L) }
+    val samples = remember(r) { ArrayDeque<Pair<Long, Long>>() }
     var file by remember(r) { mutableStateOf<File?>(null) }
     var error by remember(r) { mutableStateOf<String?>(null) }
     var waitPerm by remember(r) { mutableStateOf(false) }
@@ -91,12 +95,36 @@ fun UpdateDialog(tick: Int) {
                     )
                 }
                 if (downloading) {
-                    Spacer(Modifier.height(12.dp))
-                    LinearProgressIndicator(
+                    Spacer(Modifier.height(14.dp))
+                    // 上行：百分比（总长未知时为已下载大小）与下载速度；下行：已下载 / 总大小
+                    androidx.compose.foundation.layout.Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = androidx.compose.ui.Alignment.Bottom,
+                    ) {
+                        Text(
+                            if (totalBytes > 0) "${(progress * 100).toInt()}%" else mb(doneBytes) + " MB",
+                            fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Fuse.accent(dark),
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (speed >= 0) Text(
+                            speedLabel(speed), fontSize = 12.sp, color = Fuse.dim(dark),
+                            modifier = Modifier.padding(bottom = 4.dp),
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    if (totalBytes > 0) LinearProgressIndicator(
                         progress = { progress }, modifier = Modifier.fillMaxWidth().height(6.dp).clip(CircleShape),
                         color = Fuse.accent(dark), trackColor = Fuse.hairline(dark),
                         strokeCap = StrokeCap.Round, gapSize = 0.dp, drawStopIndicator = {},
+                    ) else LinearProgressIndicator(
+                        modifier = Modifier.fillMaxWidth().height(6.dp).clip(CircleShape),
+                        color = Fuse.accent(dark), trackColor = Fuse.hairline(dark),
+                        strokeCap = StrokeCap.Round, gapSize = 0.dp,
                     )
+                    if (totalBytes > 0) {
+                        Spacer(Modifier.height(8.dp))
+                        Text("${mb(doneBytes)} / ${mb(totalBytes)} MB", fontSize = 12.sp, color = Fuse.dim(dark))
+                    }
                 }
             }
         },
@@ -105,9 +133,14 @@ fun UpdateDialog(tick: Int) {
                 val have = file
                 if (have != null) waitPerm = !Updater.install(ctx, have)
                 else {
-                    error = null; progress = 0f
+                    error = null; progress = 0f; doneBytes = 0L; totalBytes = -1L; speed = -1L
+                    synchronized(samples) { samples.clear() }
                     scope.launch {
-                        when (val d = Updater.download(ctx, r) { progress = it }) {
+                        when (val d = Updater.download(ctx, r) { done, total ->
+                            doneBytes = done; totalBytes = total
+                            progress = if (total > 0) (done.toFloat() / total).coerceIn(0f, 1f) else 0f
+                            sampleSpeed(samples, done)?.let { speed = it }
+                        }) {
                             is Updater.Download.Fail -> { error = d.reason; progress = -1f }
                             is Updater.Download.Ok -> { file = d.file; waitPerm = !Updater.install(ctx, d.file) }
                         }
@@ -130,4 +163,26 @@ private fun Row2(onLater: () -> Unit, onSkip: () -> Unit) {
         DialogButton("跳过此版", onClick = onSkip)
         DialogButton("稍后", onClick = onLater)
     }
+}
+
+private fun mb(bytes: Long) = "%.1f".format(bytes / 1048576f)
+
+/** 速度文案：低于 1 MB/s 以 KB/s 显示，否则以 MB/s 显示。 */
+private fun speedLabel(bytesPerSec: Long) =
+    if (bytesPerSec < 1048576L) "${bytesPerSec / 1024} KB/s" else "%.1f MB/s".format(bytesPerSec / 1048576f)
+
+/**
+ * 记录下载进度采样，按最近约 2 秒的滑动窗口计算平均速度（字节/秒）。
+ * 距上次刷新不足 1 秒时返回 null，使显示值约每秒更新一次。
+ */
+private fun sampleSpeed(samples: ArrayDeque<Pair<Long, Long>>, done: Long): Long? = synchronized(samples) {
+    val now = android.os.SystemClock.elapsedRealtime()
+    val last = samples.lastOrNull()
+    samples.addLast(now to done)
+    while (samples.size > 2 && now - samples[1].first >= 2000L) samples.removeFirst()
+    val first = samples.first()
+    val span = now - first.first
+    if (span < 1000L) return@synchronized null
+    if (last != null && (now / 1000L) == (last.first / 1000L)) return@synchronized null
+    (done - first.second) * 1000L / span
 }
